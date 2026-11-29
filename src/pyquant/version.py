@@ -1,10 +1,10 @@
 import hashlib
 import json
 import os
-import subprocess
 import re
-from importlib.metadata import version as installed_version
+import subprocess
 from functools import lru_cache
+from importlib.metadata import version as installed_version
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -78,13 +78,13 @@ def register_logic(c, identity):
     )["logic_id"]
 
 
-def live_versions(c, role):
+def live_versions(c, role, *, as_of=None):
     return [
         r["logic_id"]
         for r in c.execute(
             """SELECT DISTINCT logic_id FROM worker_runtime WHERE role=%s
-      AND stopped_at IS NULL AND last_seen_at >= clock_timestamp()-interval '30 seconds'""",
-            (role,),
+      AND stopped_at IS NULL AND last_seen_at >= coalesce(%s::timestamptz,statement_timestamp())-interval '30 seconds'""",
+            (role, as_of),
         )
     ]
 

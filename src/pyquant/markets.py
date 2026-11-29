@@ -4,8 +4,8 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from pydantic import AwareDatetime, BaseModel, Field
 from psycopg import sql
+from pydantic import AwareDatetime, BaseModel, Field
 
 from .db import (
     Problem,
@@ -141,6 +141,9 @@ def detail(c, id):
                 **lineage,
                 "state": "BUILT",
                 "fixing_count": 0,
+                "day_count": "ACT/365F",
+                "interpolation": "LOG_LINEAR_DF" if not parent else "CONSTANT_Z",
+                "start_date": a["origin"],
                 "nodes": nodes,
                 "dependencies": [{"role": "BASE", "parent_artifact_id": parent}]
                 if parent

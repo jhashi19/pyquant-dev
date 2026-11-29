@@ -1,8 +1,10 @@
 from datetime import date
 from decimal import Decimal
+
 import pytest
-from pyquant.valuation import adjust, calibrate, discount, price, schedule, Problem
+
 from pyquant.reference import REF_RULES
+from pyquant.valuation import Problem, adjust, calibrate, discount, price, schedule
 
 t = date(2025, 4, 15)
 a = date(2025, 4, 16)
@@ -42,3 +44,25 @@ def test_boundaries():
         discount(t, T, 0.99, 0.01, date(2026, 4, 16))
     with pytest.raises(Problem):
         calibrate(t, a, T, 1e300, calendar)
+
+
+def test_curve_endpoints_and_missing_df():
+    from pyquant.valuation import business
+
+    assert business(date(2020, 1, 1), calendar)
+    assert business(date(2065, 12, 31), calendar)
+    df, _ = calibrate(t, a, T, -0.002, calendar)
+    assert (
+        df > 1
+        and discount(t, T, df, 0, t) == 1
+        and discount(t, T, df, 0, T) == pytest.approx(df)
+    )
+    with pytest.raises(Problem, match="Z1"):
+        discount(t, T, 0.98, 0.01, date(2026, 4, 16), "Z1")
+    with pytest.raises(Problem, match="割引係数"):
+        price(
+            {"notional": 1000000},
+            [{"amount": 1000000, "event_key": "REDEEM", "payment_date": T}],
+            t,
+            lambda d: (None, "Z1"),
+        )

@@ -1,11 +1,13 @@
 import os
-from contextlib import ExitStack, contextmanager
-from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 from urllib.request import urlopen
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,7 +48,8 @@ def wait_for(url, process, log):
     raise RuntimeError(f"Server failed to start {url}: {log.read_text()}")
 
 
-def test_browser_workflow(database, seed, wheel_archive, tmp_path):
+@pytest.mark.parametrize("case", ["取引登録、市場の訂正", "入力不備の下書き"])
+def test_browser_workflow(database, seed, wheel_archive, tmp_path, case):
     api_port, ui_port = port(), port()
     api = f"http://127.0.0.1:{api_port}"
     ui = f"http://127.0.0.1:{ui_port}"
@@ -96,6 +99,8 @@ def test_browser_workflow(database, seed, wheel_archive, tmp_path):
             [
                 cli / "playwright",
                 "test",
+                "--grep",
+                case,
                 "--workers=1",
                 "--reporter=line",
                 "--output",

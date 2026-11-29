@@ -4,12 +4,13 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-
 from helpers import send
-from workflow import baseline as baseline, flow as flow
+from workflow import baseline as baseline
+from workflow import flow as flow
+
 from pyquant import db
 from pyquant.app import app
-from pyquant.reference import REF_RULES, BUILD_RULES, PRICING_RULES, EXEC_RULES
+from pyquant.reference import BUILD_RULES, EXEC_RULES, PRICING_RULES, REF_RULES
 
 
 @pytest.fixture(scope="session")
@@ -44,14 +45,12 @@ def pgserver(tmp_path_factory):
 @pytest.fixture
 def database(pgserver, monkeypatch, tmp_path):
     import psycopg
-    import getpass
 
     name = "pyquant_test_" + uuid4().hex[:10]
     with psycopg.connect(host=pgserver, dbname="postgres", autocommit=True) as admin:
-        admin.execute("CREATE DATABASE " + name)
-    monkeypatch.setenv(
-        "PYQUANT_DSN", f"host={pgserver} dbname={name} user={getpass.getuser()}"
-    )
+        admin.execute("CREATE ROLE " + name + " LOGIN")
+        admin.execute("CREATE DATABASE " + name + " OWNER " + name)
+    monkeypatch.setenv("PYQUANT_DSN", f"host={pgserver} dbname={name} user={name}")
     clock = tmp_path / "clock"
     clock.write_text("2025-04-09T12:00:00+09:00")
     monkeypatch.setenv("PYQUANT_CLOCK_FILE", str(clock))

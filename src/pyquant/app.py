@@ -8,8 +8,8 @@ from fastapi.responses import JSONResponse
 from psycopg import IntegrityError
 
 from . import jobs, markets, quotes, reference, trades
-from .worker import recover
 from .db import Problem, encoded
+from .worker import recover
 
 
 @asynccontextmanager
@@ -49,6 +49,13 @@ async def problem_handler(request: Request, exc: Problem):
 
 @app.exception_handler(RequestValidationError)
 async def validation_handler(request: Request, exc: RequestValidationError):
+    if any(
+        e["type"] == "json_invalid" or e["loc"][:1] == ("header",) for e in exc.errors()
+    ):
+        problem = Problem(
+            "INVALID_REQUEST", "JSON本文または要求ヘッダーの形式を確認してください", 400
+        )
+        return JSONResponse(problem.body, 400)
     issues = [
         {"field": str(e["loc"][-1]), "message": e["msg"], "code": "INVALID_FIELD"}
         for e in exc.errors()

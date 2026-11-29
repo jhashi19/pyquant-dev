@@ -419,6 +419,7 @@ export function JobDetail({ id }: { id: string }) {
                 "成功 / 対象",
                 j.coverage.success + " / " + j.coverage.target + " 取引",
               ],
+              ["処理済み", j.progress.completed + " / " + j.progress.target],
               ["失敗件数", j.coverage.failed],
               ["理由", j.reason],
               ["市場の停止理由", j.stop_reason],

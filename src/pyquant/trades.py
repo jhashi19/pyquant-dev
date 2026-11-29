@@ -4,12 +4,13 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Request
-from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 from psycopg import sql
+from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 
 from .db import (
     Problem,
     audit,
+    encoded,
     history,
     now,
     one,
@@ -92,8 +93,6 @@ def draft(c, id, vid, token=None):
     if t["version_state"] != "DRAFT" or (
         token is not None and t["draft_token"] != token
     ):
-        from .db import encoded
-
         raise Problem(
             "DRAFT_CONFLICT",
             "取引版が更新されています",
@@ -177,7 +176,7 @@ PATH = "/trades/{trade_id}/versions/{version_id}"
 @router.get(PATH, operation_id="getTradeVersion")
 def get_trade(trade_id: UUID, version_id: UUID):
     with session() as c:
-        return trade_detail(c, trade_id, version_id)
+        return encoded(trade_detail(c, trade_id, version_id))
 
 
 @router.patch(PATH, operation_id="updateTradeDraft")
@@ -203,7 +202,7 @@ def edit_trade(request: Request, trade_id: UUID, version_id: UUID, body: EditTra
 def preview(trade_id: UUID, version_id: UUID):
     with session() as c:
         t = draft(c, trade_id, version_id)
-        return {**t, "payments": contract(c, t)}
+        return encoded({**t, "payments": contract(c, t)})
 
 
 def finish(c, id, vid, body, commit):
@@ -303,6 +302,4 @@ def list_trades(
         sql.SQL("DESC" if sort.startswith("-") else "ASC"),
     )
     with session() as c:
-        from .db import encoded
-
         return encoded(query_page(c, query, params, page_number, page_size))

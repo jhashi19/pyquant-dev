@@ -94,6 +94,7 @@ function App() {
     ["/markets", "市場"],
     ["/calculations/pv", "PV計算"],
     ["/jobs", "ジョブ"],
+    ["/jobs?kind=EVALUATION&display_state=DONE", "PV結果一覧"],
     ["/references", "参照データ"],
     ["/settings", "設定"],
   ];

@@ -1,10 +1,10 @@
 import logging
+import signal
 import threading
-import time
 from uuid import uuid4
 
 from .db import Problem, audit, js, now, one, rows, session
-from .markets import BASE, CREDIT, COMPONENTS, artifacts, picks
+from .markets import BASE, COMPONENTS, CREDIT, artifacts, picks
 from .quotes import parse_csv
 from .reference import get_ref, setting
 from .valuation import adjust, calibrate, day, discount, price
@@ -81,11 +81,15 @@ def finish(c, r, state, why=None, success=0, failed=0, target=None):
             audit(c, m["market_id"], "BUILD_FAILED", why or "")
 
 
+def lease_clock(c):
+    return one(c, "SELECT clock_timestamp() AS ts")["ts"]
+
+
 def guarded(c, task):
     r = one(c, "SELECT * FROM run WHERE run_id=%s FOR UPDATE", (task["run_id"],))
     if r["current_attempt_id"] != task["attempt_id"] or r["published_attempt_id"]:
         return None
-    clock = one(c, "SELECT clock_timestamp() AS ts")["ts"]
+    clock = lease_clock(c)
     if r["lease_until"] is None or r["lease_until"] < clock:
         return None
     if r["status"] == "CANCEL_REQUESTED":
@@ -273,6 +277,7 @@ def evaluate(task):
             base["terminal_df"],
             credit["annual_spread"],
             d,
+            credit["artifact_id"],
         ), credit["artifact_id"]
 
     success = 0
@@ -376,6 +381,8 @@ def work(role):
         register(c, wid, role, register_logic(c, identity))
     stop = threading.Event()
 
+    previous_term = signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
     def notify():
         while not stop.wait(10):
             try:
@@ -400,16 +407,17 @@ def work(role):
     thread = threading.Thread(target=notify, daemon=True)
     thread.start()
     try:
-        while True:
+        while not stop.is_set():
             with session() as c:
                 task = claim(c, wid)
             if task:
                 process(task)
             else:
-                time.sleep(0.3)
+                stop.wait(0.3)
     finally:
         stop.set()
         thread.join()
+        signal.signal(signal.SIGTERM, previous_term)
         with session() as c:
             c.execute(
                 "UPDATE worker_runtime SET stopped_at=clock_timestamp() WHERE worker_id=%s",

@@ -186,9 +186,23 @@ test("取引登録、市場の訂正、同一条件再実行と入力来歴", as
   time(at("16:35"));
   await page.goto(url + j1);
   await page.getByRole("button", { name: "同一条件で再実行" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "確定" }).click();
+  await page.route(
+    "**/api/v1/jobs/*/replays",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(202);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  const confirmReplay = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "確定" });
+  await confirmReplay.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await confirmReplay.click();
   await expect(page).not.toHaveURL(url + j1);
-  await page.getByRole("link", { name: "PV結果" }).click();
+  await page.getByRole("link", { name: "PV結果", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "980,000.00 JPY" }),
   ).toBeVisible();
@@ -203,4 +217,68 @@ test("取引登録、市場の訂正、同一条件再実行と入力来歴", as
     "href",
     m1,
   );
+});
+
+test("入力不備の下書き・CSVと部分構築を確認する", async ({ page }) => {
+  time("2025-04-10T12:00:00+09:00");
+  await page.goto(url + "/trades/new");
+  await page.getByLabel("償還額", { exact: true }).fill("");
+  const save = page.getByRole("button", { name: "下書き保存" });
+  await page.route(
+    "**/api/v1/trades",
+    async (route) => {
+      const response = await route.fetch();
+      expect(response.status()).toBe(201);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await save.click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await save.click();
+  await page.waitForURL("**/versions/*");
+  await page.getByRole("button", { name: "契約日程を確認" }).click();
+  await expect(page.locator("small[role='alert']")).toContainText(
+    "redemption_amount",
+  );
+  await expect(
+    page.getByRole("button", { name: "コミット", exact: true }),
+  ).toBeDisabled();
+  time(at("15:05"));
+  await page.goto(url + "/markets/imports");
+  const invalid =
+    "quote_id,value,unit,observed_at,source\nJPY-OIS-SYN,1.000000,%,2025-04-15T15:00:00+09:00,SYNTHETIC\nISSUER-Z-SYN,102.5,xyz,2025-04-15T15:00:00+09:00,SYNTHETIC\n";
+  await page
+    .getByLabel("CSVファイル")
+    .setInputFiles({
+      name: "invalid.csv",
+      mimeType: "text/csv",
+      buffer: Buffer.from(invalid),
+    });
+  await page.getByRole("button", { name: "取込を開始" }).click();
+  await expect(page.locator("#row-3").getByRole("alert")).toContainText("xyz");
+  await expect(
+    page.locator("#row-3").getByRole("button", { name: "採用", exact: true }),
+  ).toHaveCount(0);
+  await page.locator("#row-2").getByRole("textbox").fill("有効行");
+  await page
+    .locator("#row-2")
+    .getByRole("button", { name: "採用", exact: true })
+    .click();
+  await expect(
+    page.locator("#row-2").getByText("ADOPT", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "市場を新規作成" }).click();
+  await page.getByLabel(/JPY-OIS-SYN/).check();
+  await page.getByLabel("作成理由").fill("部分構築");
+  await page.getByRole("button", { name: "下書きを作成" }).click();
+  await page.getByRole("button", { name: "構築", exact: true }).click();
+  await page.getByRole("checkbox", { name: "ISSUER_Z", exact: true }).uncheck();
+  await page.getByRole("button", { name: "構築を開始" }).click();
+  await expect(page.getByText("BUILT", { exact: true })).toBeVisible();
+  await expect(page.getByText("MISSING", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "QA", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "市場をロック" }),
+  ).toBeDisabled();
 });

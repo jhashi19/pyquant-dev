@@ -335,6 +335,13 @@ def job_detail(c, id):
         """SELECT r.*,e.*,ctx.market_id,m.stop_reason FROM run r JOIN evaluation e ON e.job_id=r.run_id JOIN context ctx USING(context_id) JOIN market m USING(market_id) WHERE job_id=%s""",
         (id,),
     )
+    done = r["success_count"] + r["failed_count"]
+    if r["current_attempt_id"]:
+        done = one(
+            c,
+            "SELECT count(*) AS n FROM unit_result WHERE job_id=%s AND attempt_id=%s",
+            (id, r["current_attempt_id"]),
+        )["n"]
     eligible = r["status"] in REPLAYABLE
     available = r["logic_id"] in live_versions(c, "EVAL")
     return {
@@ -346,7 +353,7 @@ def job_detail(c, id):
             "unit": "TRADE",
         },
         "progress": {
-            "completed": r["success_count"] + r["failed_count"],
+            "completed": done,
             "target": r["target_count"],
         },
         "attempts": rows(
@@ -471,6 +478,11 @@ def diagnostics(job_id: UUID, attempt_id: UUID):
         return {
             **a,
             "official": False,
+            "cashflows": rows(
+                c,
+                "SELECT * FROM pv_cf WHERE job_id=%s AND attempt_id=%s ORDER BY trade_id,payment_date",
+                (job_id, attempt_id),
+            ),
             "items": rows(
                 c,
                 "SELECT * FROM unit_result WHERE job_id=%s AND attempt_id=%s",

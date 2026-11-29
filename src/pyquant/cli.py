@@ -4,7 +4,7 @@ from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
 
 from .db import migrate
-from .reference import REF_RULES, BUILD_RULES, PRICING_RULES, EXEC_RULES
+from .reference import BUILD_RULES, EXEC_RULES, PRICING_RULES, REF_RULES
 
 
 def seed(base):

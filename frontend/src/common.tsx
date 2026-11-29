@@ -5,6 +5,33 @@ export class ApiError extends Error {
     super(info.message || "通信に失敗しました");
   }
 }
+async function digest(data: BufferSource) {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
+}
+
+async function operationSlot(method: string, path: string, body: unknown) {
+  let content = body;
+  if (body instanceof FormData) {
+    const entries = [];
+    for (const [name, value] of body.entries()) {
+      entries.push([
+        name,
+        typeof value === "string"
+          ? value
+          : [value.name, await digest(await value.arrayBuffer())],
+      ]);
+    }
+    content = entries;
+  }
+  const data = new TextEncoder().encode(
+    JSON.stringify([method, path, content]),
+  );
+  return "operation-" + (await digest(data));
+}
+
 export async function api(
   path: string,
   method = "GET",
@@ -13,9 +40,15 @@ export async function api(
   job = false,
 ): Promise<any> {
   const headers: Record<string, string> = {};
-  if (method !== "GET")
-    headers[job ? "Idempotency-Key" : "X-Operation-Id"] =
-      key || crypto.randomUUID();
+  let slot: string | undefined;
+  if (method !== "GET") {
+    if (!key) {
+      slot = await operationSlot(method, path, body);
+      key = sessionStorage.getItem(slot) || crypto.randomUUID();
+      sessionStorage.setItem(slot, key);
+    }
+    headers[job ? "Idempotency-Key" : "X-Operation-Id"] = key;
+  }
   const form = body instanceof FormData;
   if (body !== undefined && !form) headers["Content-Type"] = "application/json";
   const resp = await fetch("/api/v1" + path, {
@@ -24,6 +57,7 @@ export async function api(
     body: form ? body : JSON.stringify(body),
   });
   const data = await resp.json();
+  if (slot) sessionStorage.removeItem(slot);
   if (!resp.ok) throw new ApiError(data);
   return data;
 }

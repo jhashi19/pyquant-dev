@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   api,
+  ApiError,
   dateTime,
   ErrorBox,
   Facts,
@@ -529,10 +530,26 @@ export function MarketDetail({ id }: { id: string }) {
   const enabled = (name: string) =>
     m.actions.find((a: Row) => a.name === name)?.enabled;
   async function act(route: string, payload: Row = {}, method = "POST") {
-    const data = await api(path + "/" + route, method, {
-      expected_revision: m.revision,
-      ...payload,
-    });
+    let data;
+    try {
+      data = await api(path + "/" + route, method, {
+        expected_revision: m.revision,
+        ...payload,
+      });
+    } catch (e) {
+      const current = (e as ApiError).info?.conflict;
+      if (current) {
+        reload();
+        throw new Error(
+          "市場の現行状態 " +
+            current.current_state +
+            "、改訂 " +
+            current.current_revision +
+            "。差替候補を保持しました。最新の入力を確認してください。",
+        );
+      }
+      throw e;
+    }
     if (route === "clones") {
       location.href = base + "/" + data.market_id;
       return;

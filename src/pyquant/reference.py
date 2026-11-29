@@ -59,7 +59,7 @@ class SettingInput(BaseModel):
 
 def get_ref(c, ref_id):
     r = one(c, "SELECT * FROM reference_set WHERE ref_id=%s", (ref_id,))
-    return {**r, **r["rules"]}
+    return {**r["rules"], **r}
 
 
 def setting(c, setting_id, kind=None):

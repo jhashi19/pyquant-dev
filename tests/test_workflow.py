@@ -1,9 +1,9 @@
 from uuid import uuid4
 
 import pytest
+from workflow import EXAMPLES, KEYS, at
 
 from pyquant import db, markets, worker
-from workflow import EXAMPLES, KEYS, at
 
 
 def test_market_partial_invalid_and_stale_worker(flow):

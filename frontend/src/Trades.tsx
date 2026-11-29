@@ -122,6 +122,7 @@ export function TradeForm() {
     [why, setWhy] = useState(""),
     [payments, setPayments] = useState<Row[]>([]),
     [issue, setIssue] = useState(""),
+    [latest, setLatest] = useState<Row | null>(null),
     [busy, setBusy] = useState(false);
   const refs =
     useLoad("/reference-sets").data?.items.filter(
@@ -182,6 +183,14 @@ export function TradeForm() {
       const ex = e as ApiError;
       setErr(ex.message);
       setIssue(ex.info?.issues?.[0]?.field || "");
+      if (ex.info?.conflict) {
+        setPayments([]);
+        try {
+          setLatest(await api(path));
+        } catch {
+          setErr("取引版の再読込が必要です");
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -248,6 +257,32 @@ export function TradeForm() {
           </div>
         </fieldset>
         <ErrorBox message={err} />
+        {latest && (
+          <section className="component">
+            <h2>先行変更がある取引版</h2>
+            <p>
+              現在の状態 {latest.version_state}
+              。入力と保存済みの内容を照合してください。
+            </p>
+            {Object.keys(labels)
+              .filter((k) => String(latest[k] ?? "") !== String(f[k] ?? ""))
+              .map((k) => (
+                <p key={k}>
+                  {labels[k]}　入力 {String(f[k] ?? "—")} ／ 保存済み{" "}
+                  {String(latest[k] ?? "—")}
+                </p>
+              ))}
+            <button
+              onClick={() => {
+                fill(latest);
+                setLatest(null);
+                setErr("");
+              }}
+            >
+              保存済みの版を読み込む
+            </button>
+          </section>
+        )}
         {!locked && (
           <div className="actions">
             <button disabled={busy || !ref} onClick={() => act("save")}>

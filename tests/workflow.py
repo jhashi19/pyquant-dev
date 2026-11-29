@@ -2,8 +2,8 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-
 from helpers import send, terms
+
 from pyquant import db, markets, worker
 from pyquant.version import register_logic
 

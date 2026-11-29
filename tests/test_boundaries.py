@@ -2,11 +2,11 @@ from uuid import uuid4
 
 import psycopg
 import pytest
+from workflow import EXAMPLES, at, ok
 
 from pyquant import db, markets, worker
 from pyquant.reference import REF_RULES
 from pyquant.version import register_logic
-from workflow import EXAMPLES, at, ok
 
 
 def test_frozen_data_and_market_eligibility(flow, baseline):
@@ -175,6 +175,7 @@ def test_import_retry_and_limit(flow):
 
 def test_idempotent_concurrent_submissions(flow, baseline):
     from concurrent.futures import ThreadPoolExecutor
+
     from helpers import send
 
     f = flow
@@ -193,3 +194,105 @@ def test_idempotent_concurrent_submissions(flow, baseline):
         f.post("/jobs/pv", dict(context_id=other["context_id"]), 409, key=key)["code"]
         == "IDEMPOTENCY_CONFLICT"
     )
+
+
+def test_worker_ttl_and_lease_boundaries(flow, baseline, monkeypatch):
+    from datetime import timedelta
+
+    from pyquant.version import live_versions
+
+    f = flow
+    ctx = f.post("/contexts/pv", f.inputs(baseline[0]["trade_id"]))
+    jid = f.post("/jobs/pv", {"context_id": ctx["context_id"]}, 202)["job_id"]
+    task = f.tick("EVAL", False)
+    with db.session() as c:
+        last = db.one(
+            c,
+            "SELECT last_seen_at FROM worker_runtime WHERE worker_id=%s",
+            (f.workers["EVAL"],),
+        )["last_seen_at"]
+        assert live_versions(c, "EVAL", as_of=last + timedelta(seconds=30)) == [f.logic]
+        assert (
+            live_versions(c, "EVAL", as_of=last + timedelta(seconds=30, microseconds=1))
+            == []
+        )
+        end = db.one(c, "SELECT lease_until FROM run WHERE run_id=%s", (jid,))[
+            "lease_until"
+        ]
+        monkeypatch.setattr(worker, "lease_clock", lambda c: end)
+        assert worker.guarded(c, task)["status"] == "RUNNING"
+        monkeypatch.setattr(
+            worker, "lease_clock", lambda c: end + timedelta(microseconds=1)
+        )
+        assert worker.guarded(c, task) is None
+
+
+def test_expired_staged_cf_never_published(flow, baseline):
+    f = flow
+    t, _, m = baseline
+    ctx = f.post("/contexts/pv", f.inputs(t["trade_id"]))
+    jid = f.post("/jobs/pv", {"context_id": ctx["context_id"]}, 202)["job_id"]
+    path = "/jobs/" + jid
+    task = f.tick("EVAL", False)
+    aid = task["attempt_id"]
+    with db.session() as c:
+        c.execute(
+            """INSERT INTO unit_result(job_id,attempt_id,trade_id,trade_version_id,result_ccy,pv)
+          VALUES (%s,%s,%s,%s,'JPY',12)""",
+            (jid, aid, t["trade_id"], t["trade_version_id"]),
+        )
+        c.execute(
+            """INSERT INTO pv_cf VALUES (%s,%s,%s,'JPY',%s,'BUY_SETTLE',1,'2025-04-14',12,%s,1,12)""",
+            (
+                jid,
+                aid,
+                t["trade_id"],
+                t["trade_version_id"],
+                m["components"][1]["artifact_id"],
+            ),
+        )
+        c.execute(
+            "UPDATE run SET lease_until=clock_timestamp()-interval '1 second' WHERE run_id=%s",
+            (jid,),
+        )
+    assert f.get(path)["progress"]["completed"] == 1
+    assert f.client.get("/api/v1" + path + "/pv").status_code == 409
+    worker.recover()
+    f.tick("EVAL")
+    stale = f.get(path + "/attempts/" + str(aid) + "/diagnostics")
+    assert not stale["official"] and stale["cashflows"][0]["event_key"] == "BUY_SETTLE"
+    result = f.get(path + "/pv")
+    assert [cf["event_key"] for cf in result["items"][0]["cashflows"]] == ["REDEEM"]
+    assert f.post(path + "/cancel", {"reason": "完了と競合"})["status"] == "COMPLETED"
+
+
+def test_infrastructure_failure_retry_and_cancel_recovery(flow, baseline, monkeypatch):
+    f = flow
+    inputs = f.inputs(baseline[0]["trade_id"])
+
+    def submit():
+        context = f.post("/contexts/pv", inputs)
+        return f.post("/jobs/pv", {"context_id": context["context_id"]}, 202)["job_id"]
+
+    jid = submit()
+
+    def fail(task):
+        raise OSError("synthetic infrastructure failure")
+
+    monkeypatch.setattr(worker, "evaluate", fail)
+    for _ in range(3):
+        f.tick("EVAL")
+    assert f.get("/jobs/" + jid)["status"] == "FAILED"
+    result = f.get("/jobs/" + jid + "/pv")
+    assert result["kind"] == "NO_RESULT" and result["items"] == []
+    jid = submit()
+    f.tick("EVAL", False)
+    f.post("/jobs/" + jid + "/cancel", {"reason": "期限前に取消"}, 202)
+    with db.session() as c:
+        c.execute(
+            "UPDATE run SET lease_until=clock_timestamp()-interval '1 second' WHERE run_id=%s",
+            (jid,),
+        )
+    worker.recover()
+    j = f.get("/jobs/" + jid)
+    assert j["status"] == "CANCELLED" and len(j["attempts"]) == 1

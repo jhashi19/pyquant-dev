@@ -12,7 +12,10 @@ def day(value):
 
 def business(d, calendar):
     if not day(calendar["start"]) <= d <= day(calendar["end"]):
-        raise Problem("CALENDAR_OUT_OF_RANGE", f"カレンダーの収録範囲外です {d}")
+        raise Problem(
+            "CALENDAR_OUT_OF_RANGE",
+            f"{calendar['key']} 営業日判定: カレンダーの収録範囲外です {d} ({calendar['start']}〜{calendar['end']})",
+        )
     return d.weekday() < 5 and d.isoformat() not in calendar["holidays"]
 
 
@@ -39,6 +42,8 @@ def schedule(start, end, calendar):
 
 
 def checked(value, positive=False):
+    if value is None:
+        raise Problem("MISSING_DISCOUNT_FACTOR", "対象CFの割引係数がありません")
     if not isfinite(value) or (positive and value <= 0):
         raise Problem("NON_FINITE_RESULT", "係数または評価額が数値の範囲外です")
     return value
@@ -64,12 +69,18 @@ def calibrate(origin, start, end, rate, calendar):
             return checked(expm1(fsum(logs)) - rate * alpha)
         except (ValueError, OverflowError, Problem) as exc:
             raise Problem(
-                "CURVE_DOMAIN", f"OIS探索が数値の範囲外です log DF={x}"
+                "CURVE_DOMAIN",
+                f"JPY-OIS-SYN の探索区間 [{lo}, {hi}] が数値の範囲外です log DF={x}",
             ) from exc
 
     lo, hi = -0.02, 0.02
     for _ in range(33):
-        if residual(lo) >= 0 >= residual(hi):
+        lower, upper = residual(lo), residual(hi)
+        if lower == 0:
+            return exp(lo), 0
+        if upper == 0:
+            return exp(hi), 0
+        if lower >= 0 >= upper:
             break
         lo, hi = lo * 2, hi * 2
     else:
@@ -86,10 +97,11 @@ def calibrate(origin, start, end, rate, calendar):
     raise Problem("NO_CONVERGENCE", "OISが収束しません")
 
 
-def discount(origin, end, terminal_df, spread, target):
+def discount(origin, end, terminal_df, spread, target, artifact_id=None):
     if not origin <= target <= end:
         raise Problem(
-            "CURVE_OUT_OF_RANGE", f"{target} はカーブの区間 {origin}〜{end} の外です"
+            "CURVE_OUT_OF_RANGE",
+            f"{target} はカーブ {artifact_id or 'JPY'} の区間 {origin}〜{end} の外です",
         )
     try:
         days = (target - origin).days

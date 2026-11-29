@@ -38,8 +38,9 @@ def test_archived_worker_restores_original_pv(
     subprocess.run([pg / "pg_dump", "-Fc", "-f", archive, db.dsn()], check=True)
     restored = "pyquant_restore_" + uuid4().hex[:10]
     with psycopg.connect(host=pgserver, dbname="postgres", autocommit=True) as admin:
-        admin.execute("CREATE DATABASE " + restored)
-    dsn = make_conninfo(db.dsn(), dbname=restored)
+        admin.execute("CREATE ROLE " + restored + " LOGIN")
+        admin.execute("CREATE DATABASE " + restored + " OWNER " + restored)
+    dsn = make_conninfo(db.dsn(), dbname=restored, user=restored)
     subprocess.run(
         [
             pg / "pg_restore",
