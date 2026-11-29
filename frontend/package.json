@@ -1,6 +1,26 @@
 {
-  "name": "pyquant-ui", "private": true, "version": "0.1.0", "type": "module",
-  "scripts": {"dev": "vite", "build": "tsc --noEmit && vite build", "test:e2e": "playwright test"},
-  "dependencies": {"react": "^19.0.0", "react-dom": "^19.0.0"},
-  "devDependencies": {"@types/react": "^19", "@types/react-dom": "^19", "vite": "^7", "typescript": "^5.9", "@playwright/test": "^1", "tailwindcss": "^4", "@tailwindcss/vite": "^4", "openapi-typescript": "^7"}
+  "name": "pyquant-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test:e2e": "playwright test",
+    "generate:api": "node scripts/generate-api.mjs"
+  },
+  "dependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "vite": "^7",
+    "typescript": "^5.9",
+    "@playwright/test": "^1",
+    "tailwindcss": "^4",
+    "@tailwindcss/vite": "^4",
+    "openapi-typescript": "^7"
+  }
 }

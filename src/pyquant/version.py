@@ -2,6 +2,8 @@ import hashlib
 import json
 import os
 import subprocess
+import re
+from importlib.metadata import version as installed_version
 from functools import lru_cache
 from pathlib import Path
 from zipfile import ZipFile
@@ -21,40 +23,77 @@ def version():
     if metadata.is_file():
         identity = json.loads(metadata.read_text())
     else:
+
         def git(*a):
-            return subprocess.check_output(["git",*a],cwd=PACKAGE,text=True).strip()
-        identity = {"git_sha":git("rev-parse","HEAD"),"dirty":bool(git("status","--porcelain","--untracked-files=all"))}
-    return {"version":"0.1.0", **identity}
+            return subprocess.check_output(["git", *a], cwd=PACKAGE, text=True).strip()
+
+        identity = {
+            "git_sha": git("rev-parse", "HEAD"),
+            "dirty": bool(git("status", "--porcelain", "--untracked-files=all")),
+        }
+    return {"version": "0.1.0", **identity}
 
 
 def worker_identity():
     wheel = Path(os.environ["PYQUANT_WHEEL"]).resolve()
-    lock = wheel.parent/"requirements.lock"
+    lock = wheel.parent / "requirements.lock"
     with ZipFile(wheel) as archive:
         metadata = json.loads(archive.read("pyquant/_build.json"))
         for name in archive.namelist():
-            if name.startswith("pyquant/") and not name.endswith("/") and not name.endswith("/_build.json"):
+            if (
+                name.startswith("pyquant/")
+                and not name.endswith("/")
+                and not name.endswith("/_build.json")
+            ):
                 installed = PACKAGE / name.removeprefix("pyquant/")
                 if installed.read_bytes() != archive.read(name):
                     raise RuntimeError(f"Worker package differs from wheel: {name}")
-    if metadata["git_sha"] != version()["git_sha"] or metadata["dirty"] != version()["dirty"]:
+    digest = sha(lock.read_bytes())
+    if metadata["lock_sha256"] != digest:
+        raise RuntimeError("Worker dependency lock differs from the archived build")
+    for package, pin in re.findall(
+        r"^([a-zA-Z0-9_.-]+)(?:\[[^]]+\])?==([^\s;]+)", lock.read_text(), re.M
+    ):
+        if installed_version(package) != pin:
+            raise RuntimeError(f"Installed dependency differs from lock: {package}")
+    if (
+        metadata["git_sha"] != version()["git_sha"]
+        or metadata["dirty"] != version()["dirty"]
+    ):
         raise RuntimeError("Worker source version differs from wheel")
-    return {**version(),"artifact_sha256":sha(wheel.read_bytes()),"lock_sha256":sha(lock.read_bytes())}
+    return {
+        **version(),
+        "artifact_sha256": sha(wheel.read_bytes()),
+        "lock_sha256": digest,
+    }
 
 
 def register_logic(c, identity):
-    return one(c,"""INSERT INTO logic_version(version,git_sha,dirty,artifact_sha256,lock_sha256)
+    return one(
+        c,
+        """INSERT INTO logic_version(version,git_sha,dirty,artifact_sha256,lock_sha256)
       VALUES (%(version)s,%(git_sha)s,%(dirty)s,%(artifact_sha256)s,%(lock_sha256)s)
-      ON CONFLICT(artifact_sha256,lock_sha256) DO UPDATE SET version=excluded.version RETURNING logic_id""",identity)["logic_id"]
+      ON CONFLICT(artifact_sha256,lock_sha256) DO UPDATE SET version=excluded.version RETURNING logic_id""",
+        identity,
+    )["logic_id"]
 
 
-def live_versions(c,role):
-    return [r["logic_id"] for r in c.execute("""SELECT DISTINCT logic_id FROM worker_runtime WHERE role=%s
-      AND stopped_at IS NULL AND last_seen_at >= clock_timestamp()-interval '30 seconds'""",(role,))]
+def live_versions(c, role):
+    return [
+        r["logic_id"]
+        for r in c.execute(
+            """SELECT DISTINCT logic_id FROM worker_runtime WHERE role=%s
+      AND stopped_at IS NULL AND last_seen_at >= clock_timestamp()-interval '30 seconds'""",
+            (role,),
+        )
+    ]
 
 
-def unique_logic(c,role):
-    versions = live_versions(c,role)
+def unique_logic(c, role):
+    versions = live_versions(c, role)
     if len(versions) != 1:
-        raise Problem("AMBIGUOUS_"+role+"_LOGIC" if versions else "NO_"+role+"_WORKER","使用できるワーカーの版を一意に決定できません")
+        raise Problem(
+            "AMBIGUOUS_" + role + "_LOGIC" if versions else "NO_" + role + "_WORKER",
+            "使用できるワーカーの版を一意に決定できません",
+        )
     return versions[0]

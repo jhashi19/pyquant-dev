@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+: "${PYQUANT_DSN:?Set PYQUANT_DSN for this environment}"
+: "${PYQUANT_WHEEL:?Set PYQUANT_WHEEL to the archived build}"
+export PYTHONPATH="$PWD/src"
+api_port=${PYQUANT_API_PORT:-8002}
+ui_port=${PYQUANT_UI_PORT:-5175}
+export PYQUANT_API_URL="http://127.0.0.1:$api_port"
+python="$PWD/.venv/bin/python"
+"$python" -c 'from pyquant.version import worker_identity; print(worker_identity())'
+"$python" -m pyquant.cli migrate
+children=()
+cleanup() {
+    if (( ${#children[@]} )); then
+        kill "${children[@]}" 2>/dev/null || true
+        wait "${children[@]}" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+"$python" -m uvicorn pyquant.app:app --host 127.0.0.1 --port "$api_port" &
+children+=("$!")
+for role in IMPORT BUILD EVAL; do
+    "$python" -m pyquant.cli worker --role "$role" &
+    children+=("$!")
+done
+node frontend/node_modules/vite/bin/vite.js frontend --config frontend/vite.config.ts --host 127.0.0.1 --port "$ui_port" &
+children+=("$!")
+wait -n "${children[@]}"

@@ -1,0 +1,642 @@
+import { useState } from "react";
+import type { components } from "./api-schema";
+import {
+  api,
+  ApiError,
+  dateTime,
+  ErrorBox,
+  Facts,
+  Field,
+  Grid,
+  localDate,
+  money,
+  Pager,
+  query,
+  Row,
+  RunLink,
+  Select,
+  Status,
+  useLoad,
+  useRecord,
+  useTask,
+  VersionLink,
+} from "./common";
+import { settingName } from "./Markets";
+
+const pv = "/calculations/pv",
+  contexts = pv + "/contexts/";
+const q = new URLSearchParams(location.search);
+const final = [
+  "COMPLETED",
+  "COMPLETED_WITH_ERRORS",
+  "FAILED",
+  "REJECTED",
+  "CANCELLED",
+];
+
+export function PvForm() {
+  const trades = useLoad("/trades?version_state=COMMITTED&page_size=500"),
+    settings = useLoad("/settings?state=PUBLISHED"),
+    refs = useLoad("/reference-sets"),
+    markets = useLoad("/markets?usable=true&page_size=500");
+  const [selected, setSelected] = useState<string[]>(
+    q.get("trade_id") ? [q.get("trade_id")!] : [],
+  );
+  const [mode, setMode] = useState(q.get("market_id") ? "EXPLICIT" : "LATEST"),
+    [mid, setMid] = useState(q.get("market_id") || ""),
+    [rid, setRid] = useState("");
+  const [p, setP] = useState(""),
+    [ex, setEx] = useState(""),
+    [report, setReport] = useState(""),
+    [scope, setScope] = useState("JPY_SYN");
+  const [date, setDate] = useState(localDate),
+    [times, setTimes] = useState<Record<string, string>>(() => {
+      const current = new Date().toISOString();
+      return Object.fromEntries(
+        [
+          "trade_as_of",
+          "trade_record_cutoff",
+          "market_cutoff",
+          "fixing_cutoff",
+          "ref_as_of",
+        ].map((k) => [k, current]),
+      );
+    });
+  const task = useTask();
+  const prices =
+      settings.data?.items.filter((r: Row) => r.kind === "PRICING") || [],
+    execs =
+      settings.data?.items.filter((r: Row) => r.kind === "EXECUTION") || [];
+  const pricing = p || prices[0]?.setting_id || "",
+    execution = ex || execs[0]?.setting_id || "";
+  const labels: Record<string, string> = {
+    trade_as_of: "取引発効時点",
+    trade_record_cutoff: "取引記録締切",
+    market_cutoff: "市場情報締切",
+    fixing_cutoff: "Fixing締切",
+    ref_as_of: "参照データ基準時点",
+  };
+  async function confirm() {
+    const r = await api("/contexts/pv", "POST", {
+      valuation_date: date,
+      trade_ids: selected,
+      ...times,
+      market: mode === "LATEST" ? { mode, scope } : { mode, market_id: mid },
+      ref_id: rid || null,
+      pricing_setting_id: pricing,
+      execution_setting_id: execution,
+      report_ccy: report || null,
+    });
+    location.href = contexts + r.context_id;
+  }
+  return (
+    <>
+      <header>
+        <h1>PV計算条件</h1>
+      </header>
+      <section className="panel">
+        <h2>対象の取引</h2>
+        {trades.data?.items.map((t: Row) => (
+          <label className="choice" key={t.trade_id}>
+            <input
+              type="checkbox"
+              checked={selected.includes(t.trade_id)}
+              onChange={(e) =>
+                setSelected(
+                  e.target.checked
+                    ? [...selected, t.trade_id]
+                    : selected.filter((x) => x !== t.trade_id),
+                )
+              }
+            />
+            {t.trade_id}　{t.book_key}　{money(t.notional)} JPY
+          </label>
+        ))}
+        <h2>評価条件</h2>
+        <div className="fields">
+          <Field label="評価日" type="date" value={date} onChange={setDate} />
+          <label className="field">
+            市場選択
+            <select value={mode} onChange={(e) => setMode(e.target.value)}>
+              <option value="LATEST">最新</option>
+              <option value="EXPLICIT">明示指定</option>
+            </select>
+          </label>
+          {mode === "LATEST" ? (
+            <Field label="市場範囲" value={scope} onChange={setScope} />
+          ) : (
+            <Select
+              label="市場版"
+              items={markets.data?.items || []}
+              id="market_id"
+              display={(r) => r.market_id}
+              value={mid}
+              onChange={setMid}
+            />
+          )}
+          <Select
+            label="参照版"
+            items={
+              refs.data?.items.filter((r: Row) => r.state === "PUBLISHED") || []
+            }
+            id="ref_id"
+            display={(r) => r.set_key + " v" + r.version_no}
+            value={rid}
+            onChange={setRid}
+            empty="基準時点から解決"
+          />
+          <Select
+            label="価格計算設定"
+            items={prices}
+            id="setting_id"
+            display={settingName}
+            value={pricing}
+            onChange={setP}
+          />
+          <Select
+            label="実行設定"
+            items={execs}
+            id="setting_id"
+            display={settingName}
+            value={execution}
+            onChange={setEx}
+          />
+          <Select
+            label="報告通貨"
+            items={[{ ccy: "JPY" }]}
+            id="ccy"
+            display={(r) => r.ccy}
+            value={report}
+            onChange={setReport}
+            empty="未指定（原通貨別）"
+          />
+          {Object.entries(labels).map(([k, v]) => (
+            <Field
+              key={k}
+              label={v}
+              value={times[k]}
+              onChange={(value) => setTimes({ ...times, [k]: value })}
+            />
+          ))}
+        </div>
+        <ErrorBox
+          message={
+            task.error ||
+            trades.error ||
+            refs.error ||
+            settings.error ||
+            markets.error
+          }
+        />
+        <div className="actions">
+          <button
+            className="primary"
+            disabled={!selected.length || !pricing || !execution || task.busy}
+            onClick={() => task.run(confirm)}
+          >
+            条件を確認
+          </button>
+        </div>
+      </section>
+    </>
+  );
+}
+async function submit(path: string, body: unknown, slot: string) {
+  const key = sessionStorage.getItem(slot) || crypto.randomUUID();
+  sessionStorage.setItem(slot, key);
+  try {
+    const r: components["schemas"]["JobReceipt"] = await api(
+      path,
+      "POST",
+      body,
+      key,
+      true,
+    );
+    sessionStorage.removeItem(slot);
+    location.href = "/jobs/" + r.job_id;
+  } catch (e) {
+    const error = e as ApiError;
+    if (error.info?.job_id) {
+      sessionStorage.removeItem(slot);
+      location.href = "/jobs/" + error.info.job_id;
+      return;
+    }
+    throw e;
+  }
+}
+export function Context({ id }: { id: string }) {
+  const { data: c, error } = useLoad("/contexts/" + id),
+    task = useTask();
+  return (
+    <>
+      <header>
+        <h1>解決済み条件</h1>
+        <a href={pv}>条件を再入力</a>
+      </header>
+      <ErrorBox message={error || task.error} />
+      {c && (
+        <section className="panel">
+          <Facts
+            fields={[
+              ["コンテキストID", id],
+              ["取引集合", c.trade_set_id],
+              ["評価日", c.valuation_date],
+              ["市場版", <a href={"/markets/" + c.market_id}>{c.market_id}</a>],
+              ["市場情報締切", dateTime(c.market_cutoff)],
+              [
+                "Fixing集合",
+                <VersionLink kind="fixing" id={c.fixing_set_id} />,
+              ],
+              ["Fixing件数", c.fixing_count],
+              ["評価時参照版", <VersionLink kind="reference" id={c.ref_id} />],
+              [
+                "価格計算設定",
+                <VersionLink kind="setting" id={c.pricing_setting_id} />,
+              ],
+              [
+                "実行設定",
+                <VersionLink kind="setting" id={c.execution_setting_id} />,
+              ],
+              [
+                "構築設定",
+                <VersionLink kind="setting" id={c.build_setting_id} />,
+              ],
+              [
+                "評価ロジック",
+                <VersionLink kind="logic" id={c.eval_logic_id} />,
+              ],
+              ["報告通貨", c.report_ccy || "未指定（原通貨別）"],
+            ]}
+          />
+          <Grid
+            items={c.members}
+            columns={[
+              { key: "trade_id", label: "取引ID" },
+              {
+                key: "trade_version_id",
+                label: "取引版",
+                render: (r) => (
+                  <a
+                    href={
+                      "/trades/" +
+                      r.trade_id +
+                      "/versions/" +
+                      r.trade_version_id
+                    }
+                  >
+                    {r.trade_version_id}
+                  </a>
+                ),
+              },
+              { key: "collateral_ccy", label: "担保通貨" },
+            ]}
+          />
+          <details>
+            <summary>依頼時の条件</summary>
+            <pre>{JSON.stringify(c.requested, null, 2)}</pre>
+          </details>
+          {c.submitted_job_id ? (
+            <a href={"/jobs/" + c.submitted_job_id}>受付済みジョブを開く</a>
+          ) : (
+            <button
+              className="primary"
+              disabled={task.busy}
+              onClick={() =>
+                task.run(() =>
+                  submit("/jobs/pv", { context_id: id }, "start-" + id),
+                )
+              }
+            >
+              PV計算を起動
+            </button>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+export function JobList() {
+  const p = new URLSearchParams(location.search),
+    kind = p.get("kind") || "",
+    state = p.get("display_state") || "";
+  p.set("page_number", p.get("page") || "1");
+  p.delete("page");
+  const { data, error } = useLoad("/runs?" + p);
+  return (
+    <>
+      <header>
+        <h1>ジョブ一覧</h1>
+        <a href={pv}>PV計算条件へ</a>
+      </header>
+      <section className="panel">
+        <div className="filter">
+          <Field
+            label="種別"
+            choices={["EVALUATION", "BUILD", "IMPORT"]}
+            value={kind}
+            onChange={(v) => query("kind", v)}
+          />
+          <Field
+            label="表示状態"
+            choices={[
+              "WAITING",
+              "IN_PROGRESS",
+              "CANCELLING",
+              "CANCELLED",
+              "REJECTED",
+              "DONE",
+              "PARTIAL",
+              "FAILED",
+            ]}
+            value={state}
+            onChange={(v) => query("display_state", v)}
+          />
+          <a href="/jobs">条件を解除</a>
+        </div>
+        <ErrorBox message={error} />
+        <Grid
+          items={data?.items || []}
+          columns={[
+            {
+              key: "run_id",
+              label: "実行ID",
+              render: (r) => <RunLink row={r} />,
+            },
+            { key: "kind", label: "種別" },
+            { key: "native_status", label: "状態" },
+            {
+              key: "requested_at",
+              label: "受付時刻",
+              render: (r) => dateTime(r.requested_at),
+            },
+            { key: "count_unit", label: "件数単位" },
+            { key: "success_count", label: "成功" },
+            { key: "failed_count", label: "失敗" },
+            { key: "target_count", label: "対象" },
+          ]}
+        />
+        {data && <Pager data={data} />}
+      </section>
+    </>
+  );
+}
+export function JobDetail({ id }: { id: string }) {
+  const path = "/jobs/" + id,
+    { data: j, error, reload } = useRecord(path, () => true),
+    task = useTask(),
+    [why, setWhy] = useState(""),
+    [dialog, setDialog] = useState("");
+  const enabled = (name: string) => j.actions.find((a: Row) => a.name === name);
+  const [attempt, setAttempt] = useState<Row | null>(null);
+  return (
+    <>
+      <header>
+        <div>
+          <a href="/jobs">ジョブ一覧</a>
+          <h1>評価ジョブ</h1>
+        </div>
+        {j && <Status value={j.status} />}
+      </header>
+      <ErrorBox message={error || task.error} />
+      {j && (
+        <section className="panel">
+          <Facts
+            fields={[
+              ["ジョブID", id],
+              ["市場版", <a href={"/markets/" + j.market_id}>{j.market_id}</a>],
+              [
+                "コンテキスト",
+                <a href={contexts + j.context_id}>{j.context_id}</a>,
+              ],
+              ["評価ロジック", <VersionLink kind="logic" id={j.logic_id} />],
+              [
+                "元ジョブ",
+                j.source_job_id && (
+                  <a href={"/jobs/" + j.source_job_id}>{j.source_job_id}</a>
+                ),
+              ],
+              [
+                "成功 / 対象",
+                j.coverage.success + " / " + j.coverage.target + " 取引",
+              ],
+              ["失敗件数", j.coverage.failed],
+              ["理由", j.reason],
+              ["市場の停止理由", j.stop_reason],
+              ["受付時刻", dateTime(j.requested_at)],
+            ]}
+          />
+          <div className="actions">
+            {final.includes(j.status) && (
+              <a className="primary" href={path + "/pv"}>
+                PV結果
+              </a>
+            )}
+            <button
+              disabled={!enabled("replay")?.enabled}
+              title={enabled("replay")?.reason_code || ""}
+              onClick={() => setDialog("replay")}
+            >
+              同一条件で再実行
+            </button>
+            <button
+              disabled={!enabled("cancel")?.enabled}
+              onClick={() => setDialog("cancel")}
+            >
+              取消
+            </button>
+            {j.status === "REJECTED" && <a href={pv}>条件を再確認</a>}
+          </div>
+          {dialog && (
+            <div role="dialog" className="component">
+              <h2>
+                {dialog === "cancel"
+                  ? "取消の確認"
+                  : "同一条件で再実行しますか"}
+              </h2>
+              {dialog === "cancel" && (
+                <Field label="取消理由" value={why} onChange={setWhy} />
+              )}
+              <button
+                disabled={task.busy || (dialog === "cancel" && !why.trim())}
+                onClick={() =>
+                  task.run(async () => {
+                    if (dialog === "replay")
+                      await submit(
+                        path + "/replays",
+                        undefined,
+                        "replay-" + id,
+                      );
+                    else {
+                      await api(path + "/cancel", "POST", { reason: why });
+                      setDialog("");
+                      reload();
+                    }
+                  })
+                }
+              >
+                確定
+              </button>{" "}
+              <button onClick={() => setDialog("")}>閉じる</button>
+            </div>
+          )}
+          <h2>実行試行</h2>
+          <Grid
+            items={j.attempts}
+            columns={[
+              {
+                key: "attempt_id",
+                label: "試行ID",
+                render: (r) => (
+                  <button
+                    onClick={() =>
+                      task.run(async () =>
+                        setAttempt(
+                          await api(
+                            path + "/attempts/" + r.attempt_id + "/diagnostics",
+                          ),
+                        ),
+                      )
+                    }
+                  >
+                    {r.attempt_id}
+                  </button>
+                ),
+              },
+              { key: "attempt_no", label: "回" },
+              { key: "reason", label: "終了理由" },
+            ]}
+          />
+          {attempt && (
+            <details open>
+              <summary>試行の診断</summary>
+              <pre>{JSON.stringify(attempt, null, 2)}</pre>
+            </details>
+          )}
+          <details>
+            <summary>状態履歴</summary>
+            {j.history.map((h: Row, i: number) => (
+              <p key={i}>
+                {dateTime(h.recorded_at)}　{h.event}　{h.reason}
+              </p>
+            ))}
+          </details>
+        </section>
+      )}
+    </>
+  );
+}
+export function Results({ id }: { id: string }) {
+  const path = "/jobs/" + id,
+    { data: r, error } = useLoad(path + "/pv"),
+    job = useLoad(path);
+  return (
+    <>
+      <header>
+        <div>
+          <a href={path}>評価ジョブ詳細</a>
+          <h1>PV結果</h1>
+        </div>
+      </header>
+      <ErrorBox message={error || job.error} />
+      {r && (
+        <>
+          <section className="panel">
+            <Facts
+              fields={[
+                ["実行ID", id],
+                ["結果区分", r.kind],
+                [
+                  "成功 / 対象",
+                  r.coverage.success + " / " + r.coverage.target + " 取引",
+                ],
+                ["報告通貨", r.report_ccy || "未指定（原通貨別）"],
+                ["理由", r.reason],
+              ]}
+            />
+          </section>
+          {Object.entries(r.totals_by_ccy).map(([ccy, value]) => (
+            <p key={ccy}>
+              成功分の通貨別合計　{money(Number(value))} {ccy}
+            </p>
+          ))}
+          {r.report_total != null && (
+            <p>
+              報告通貨合計　{money(r.report_total)} {r.report_ccy}
+            </p>
+          )}
+          {r.items.map((u: Row) => (
+            <section className="panel" key={u.trade_id + u.result_ccy}>
+              <header>
+                <div>
+                  <a
+                    href={
+                      "/trades/" +
+                      u.trade_id +
+                      "/versions/" +
+                      u.trade_version_id
+                    }
+                  >
+                    {u.trade_version_id}
+                  </a>
+                  <h2>
+                    {money(u.pv)} {u.result_ccy}
+                  </h2>
+                </div>
+                <Status value={u.status} />
+              </header>
+              {u.bond_price && (
+                <Facts
+                  fields={[
+                    ["Clean", Number(u.clean).toFixed(6)],
+                    ["Dirty", Number(u.dirty).toFixed(6)],
+                    ["経過利息", Number(u.accrued).toFixed(6)],
+                    ["額面単位", 100],
+                    ["価格表示用受渡日", u.settlement_date],
+                    ["担保通貨", u.collateral_ccy],
+                  ]}
+                />
+              )}
+              <ErrorBox message={u.diagnostic_code} />
+              <h2>キャッシュフロー</h2>
+              <Grid
+                items={u.cashflows}
+                columns={[
+                  { key: "event_key", label: "受払" },
+                  { key: "payment_date", label: "計上日" },
+                  {
+                    key: "amount",
+                    label: "金額",
+                    render: (c) => money(c.amount) + " " + c.ccy,
+                  },
+                  { key: "discount_factor", label: "割引係数" },
+                  {
+                    key: "discounted_amount",
+                    label: "割引後金額",
+                    render: (c) => money(c.discounted_amount),
+                  },
+                  {
+                    key: "discount_artifact_id",
+                    label: "構築物・入力来歴",
+                    render: (c) =>
+                      job.data && (
+                        <a
+                          href={
+                            "/markets/" +
+                            job.data.market_id +
+                            "#artifact-" +
+                            c.discount_artifact_id
+                          }
+                        >
+                          {c.discount_artifact_id}
+                        </a>
+                      ),
+                  },
+                ]}
+              />
+            </section>
+          ))}
+        </>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,195 @@
+from uuid import uuid4
+
+import psycopg
+import pytest
+
+from pyquant import db, markets, worker
+from pyquant.reference import REF_RULES
+from pyquant.version import register_logic
+from workflow import EXAMPLES, at, ok
+
+
+def test_frozen_data_and_market_eligibility(flow, baseline):
+    f = flow
+    t, batch, m = baseline
+    inputs = f.inputs(t["trade_id"])
+    path = "/markets/" + m["market_id"]
+    with db.session() as c:
+        for statement, args in [
+            (
+                "UPDATE trade_version SET committed_at=NULL WHERE trade_id=%s",
+                (t["trade_id"],),
+            ),
+            (
+                "UPDATE market_quote SET decision_id=decision_id WHERE market_id=%s",
+                (m["market_id"],),
+            ),
+            ("UPDATE qa_check SET residual=2 WHERE qa_id=%s", (m["qa_id"],)),
+            (
+                "UPDATE market SET locked_at=clock_timestamp() WHERE market_id=%s",
+                (m["market_id"],),
+            ),
+        ]:
+            with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+                c.execute(statement, args)
+    new = f.post(
+        "/reference-sets",
+        dict(
+            set_key="STANDARD",
+            version_no=2,
+            valid_from=at("15:00"),
+            rules=REF_RULES,
+            reason="改訂",
+        ),
+        201,
+    )
+    ref = "/reference-sets/" + new["ref_id"]
+    f.time("16:00")
+    f.post("/contexts/pv", {**inputs, "ref_id": new["ref_id"]}, 422)
+    f.post(ref + "/validate")
+    f.post(ref + "/publish")
+    assert (
+        f.post("/contexts/pv", {**inputs, "ref_as_of": at("15:59")})["ref_id"]
+        == f.seed["ref_id"]
+    )
+    assert f.post("/contexts/pv", inputs)["ref_id"] == new["ref_id"]
+    assert (
+        f.get("/trades/" + t["trade_id"] + "/versions/" + t["trade_version_id"])[
+            "ref_id"
+        ]
+        == f.seed["ref_id"]
+    )
+    assert (
+        f.post("/contexts/pv", {**inputs, "market_cutoff": at("15:45")})["market_id"]
+        == m["market_id"]
+    )
+    stale = m["quotes"][0]
+    f.post(
+        "/quotes/" + stale["quote_version_id"] + "/decisions",
+        dict(
+            decision="EXCLUDE",
+            previous_decision_id=stale["decision_id"],
+            reason="再検査",
+        ),
+        201,
+    )
+    assert f.get(path)["quotes"][0]["decision_id"] == stale["decision_id"]
+    assert f.get("/quotes?market_date=2025-04-15&decision=ADOPT")["total"] == 1
+    held = f.post("/contexts/pv", inputs)
+    with db.session() as c:
+        logic2 = register_logic(
+            c,
+            dict(
+                version="0.1.1",
+                git_sha="2" * 40,
+                dirty=False,
+                artifact_sha256="c" * 64,
+                lock_sha256="b" * 64,
+            ),
+        )
+        worker.register(c, uuid4(), "EVAL", logic2)
+    assert f.post("/contexts/pv", inputs, 422)["code"] == "AMBIGUOUS_EVAL_LOGIC"
+    assert (
+        f.post("/jobs/pv", dict(context_id=held["context_id"]), 409)["code"]
+        == "EVAL_LOGIC_UNAVAILABLE"
+    )
+
+
+def test_qa_failure_and_correction(flow, monkeypatch):
+    f = flow
+    m = f.market(f.adopt(f.import_csv((EXAMPLES / "market.csv").read_bytes())))
+    m = f.build(m)
+    original = markets.qa_values
+
+    def failed(*args):
+        for index, artifact, quote, model, _, tol, _ in original(*args):
+            yield index, artifact, quote, model, 2e-6, tol, False
+
+    path = "/markets/" + m["market_id"]
+    monkeypatch.setattr(markets, "qa_values", failed)
+    qa = f.post(path + "/qa", {"expected_revision": m["revision"]}, 201)
+    assert qa["state"] == "QA_FAILED" and qa["checks"][0]["residual"] == 2e-6
+    f.post(
+        path + "/lock",
+        {"expected_revision": m["revision"], "qa_id": qa["qa_id"], "reason": "不可"},
+        409,
+    )
+    draft = f.post(
+        path + "/return-to-draft",
+        {"expected_revision": m["revision"], "reason": "訂正"},
+    )
+    monkeypatch.setattr(markets, "qa_values", original)
+    assert f.lock(draft, "15:45")["state"] == "LOCKED"
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_diagnostics_and_zero(flow, baseline, monkeypatch, value):
+    f = flow
+    inputs = f.inputs(baseline[0]["trade_id"])
+    monkeypatch.setattr(worker, "discount", lambda *args: value)
+    for valuation, expected in [("2025-04-15", None), ("2026-04-15", 0)]:
+        ctx = f.post("/contexts/pv", {**inputs, "valuation_date": valuation})
+        jid = f.post("/jobs/pv", {"context_id": ctx["context_id"]}, 202)["job_id"]
+        f.tick("EVAL")
+        pv = f.get("/jobs/" + jid + "/pv")
+        assert pv["items"][0]["pv"] == expected
+        if expected is None:
+            assert (
+                pv["kind"] == "UNIT_ERRORS"
+                and pv["items"][0]["diagnostic_code"] == "NON_FINITE_RESULT"
+            )
+        else:
+            assert pv["kind"] == "OFFICIAL" and pv["coverage"]["success"] == 1
+
+
+def test_import_retry_and_limit(flow):
+    f = flow
+    for expire_count in (1, 3):
+        response = f.client.post(
+            "/api/v1/imports",
+            files={"file": ("input.csv", (EXAMPLES / "market.csv").read_bytes())},
+            data={"market_date": "2025-04-15", "build_setting_id": f.seed["BUILD"]},
+            headers={"X-Operation-Id": str(uuid4())},
+        )
+        iid = ok(response, 202)["import_id"]
+        for _ in range(expire_count):
+            stale = f.tick("IMPORT", False)
+            with db.session() as c:
+                c.execute(
+                    "UPDATE run SET lease_until=clock_timestamp()-interval '1s' WHERE run_id=%s",
+                    (iid,),
+                )
+            worker.recover()
+            worker.process(stale)
+        if expire_count == 1:
+            f.tick("IMPORT")
+            assert len(f.get("/imports/" + iid)["rows"]) == 2
+        else:
+            b = f.get("/imports/" + iid)
+            assert (
+                b["status"] == "FAILED"
+                and b["reason"] == "IMPORT_LEASE_EXPIRED"
+                and b["rows"] == []
+            )
+
+
+def test_idempotent_concurrent_submissions(flow, baseline):
+    from concurrent.futures import ThreadPoolExecutor
+    from helpers import send
+
+    f = flow
+    ctx = f.post("/contexts/pv", f.inputs(baseline[0]["trade_id"]))
+    key = uuid4()
+
+    def start(_):
+        return send(f.client, "/jobs/pv", {"context_id": ctx["context_id"]}, key=key)
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        replies = list(threads.map(start, range(2)))
+    assert sorted(r.status_code for r in replies) == [200, 202]
+    assert len({r.json()["job_id"] for r in replies}) == 1
+    other = f.post("/contexts/pv", f.inputs(baseline[0]["trade_id"]))
+    assert (
+        f.post("/jobs/pv", dict(context_id=other["context_id"]), 409, key=key)["code"]
+        == "IDEMPOTENCY_CONFLICT"
+    )

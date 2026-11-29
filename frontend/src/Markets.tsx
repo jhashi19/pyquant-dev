@@ -1,0 +1,852 @@
+import { useState } from "react";
+import {
+  api,
+  dateTime,
+  ErrorBox,
+  Facts,
+  Field,
+  Grid,
+  localDate,
+  Pager,
+  query,
+  Row,
+  RunLink,
+  Select,
+  Status,
+  useLoad,
+  useRecord,
+  useTask,
+  VersionLink,
+} from "./common";
+
+const base = "/markets";
+const imports = base + "/imports";
+const ids = ["JPY_DISCOUNT", "ISSUER_Z"];
+const inputTime = localDate + "T15:00:00+09:00";
+const pending = (r: Row) => ["QUEUED", "RUNNING"].includes(r.status);
+const refName = (r: Row) => r.set_key + " v" + r.version_no;
+export const settingName = (r: Row) => r.setting_key + " v" + r.version_no;
+const params = new URLSearchParams(location.search);
+
+function RawLink({ row }: { row: Row }) {
+  return (
+    <a href={imports + "/" + row.import_id + "#row-" + row.row_no}>
+      {row.import_id} / 行{row.row_no}
+    </a>
+  );
+}
+export function MarketList() {
+  const sort = params.get("sort") || "-locked_at",
+    id = params.get("market_id") || "";
+  const [search, setSearch] = useState(id);
+  const p = new URLSearchParams({
+    sort,
+    page_number: params.get("page") || "1",
+  });
+  if (id) p.set("market_id", id);
+  const { data, error } = useLoad(base + "?" + p);
+  return (
+    <>
+      <header>
+        <h1>市場一覧</h1>
+        <div className="actions">
+          <a href={imports}>市場CSV取込・履歴</a>
+          <a className="primary" href={base + "/new"}>
+            市場を新規作成
+          </a>
+        </div>
+      </header>
+      <section className="panel">
+        <form
+          className="filter"
+          onSubmit={(e) => {
+            e.preventDefault();
+            query("market_id", search);
+          }}
+        >
+          <Field label="市場ID" value={search} onChange={setSearch} />
+          <button>検索</button>
+          {id && <a href={base}>条件を解除</a>}
+        </form>
+        <ErrorBox message={error} />
+        <Grid
+          onSort={(k) => query("sort", sort === k ? "-" + k : k)}
+          items={data?.items || []}
+          columns={[
+            {
+              key: "market_id",
+              label: "市場ID",
+              render: (r) => (
+                <a href={base + "/" + r.market_id}>{r.market_id}</a>
+              ),
+            },
+            { key: "scope", label: "市場範囲", sort: "scope" },
+            { key: "market_date", label: "市場日", sort: "market_date" },
+            {
+              key: "observation_cutoff",
+              label: "観測締切",
+              render: (r) => dateTime(r.observation_cutoff),
+            },
+            {
+              key: "locked_at",
+              label: "ロック時点",
+              sort: "locked_at",
+              render: (r) => dateTime(r.locked_at),
+            },
+            {
+              key: "state",
+              label: "状態",
+              render: (r) => (
+                <Status value={r.stopped_at ? "利用停止" : r.state} />
+              ),
+            },
+          ]}
+        />
+        {data && <Pager data={data} />}
+      </section>
+    </>
+  );
+}
+
+export function ImportList() {
+  const versions = useLoad("/settings?kind=BUILD&state=PUBLISHED");
+  const [file, setFile] = useState<File | null>(null),
+    [date, setDate] = useState(localDate),
+    [sid, setSid] = useState("");
+  const { data, error } = useLoad(
+    "/runs?kind=IMPORT&page_number=" + (params.get("page") || "1"),
+  );
+  const task = useTask(),
+    selected = sid || versions.data?.items[0]?.setting_id || "";
+  async function upload() {
+    if (!file) return;
+    const form = new FormData();
+    form.set("file", file);
+    form.set("market_date", date);
+    form.set("build_setting_id", selected);
+    const r = await api("/imports", "POST", form);
+    location.href = imports + "/" + r.import_id;
+  }
+  return (
+    <>
+      <header>
+        <h1>市場CSV取込</h1>
+        <a href={base}>市場一覧</a>
+      </header>
+      <section className="panel">
+        <div className="fields">
+          <Field label="市場日" value={date} onChange={setDate} type="date" />
+          <Select
+            label="構築設定"
+            items={versions.data?.items || []}
+            id="setting_id"
+            display={settingName}
+            value={selected}
+            onChange={setSid}
+          />
+          <label className="field">
+            CSVファイル
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={(e) => setFile(e.target.files?.[0] || null)}
+            />
+          </label>
+        </div>
+        <ErrorBox message={task.error || versions.error} />
+        <button
+          className="primary"
+          disabled={!file || !selected || task.busy}
+          onClick={() => task.run(upload)}
+        >
+          取込を開始
+        </button>
+      </section>
+      <section className="panel">
+        <h2>取込履歴</h2>
+        <ErrorBox message={error} />
+        <Grid
+          items={data?.items || []}
+          columns={[
+            {
+              key: "run_id",
+              label: "取込ID",
+              render: (r) => <RunLink row={r} />,
+            },
+            { key: "status", label: "状態" },
+            { key: "target_count", label: "対象行数" },
+          ]}
+        />
+        {data && <Pager data={data} />}
+      </section>
+    </>
+  );
+}
+function ImportRow({ r, reload }: { r: Row; reload: () => void }) {
+  const task = useTask(),
+    [why, setWhy] = useState(""),
+    last = r.decisions[0];
+  async function decide(decision: string) {
+    await api("/quotes/" + r.quote_version_id + "/decisions", "POST", {
+      decision,
+      reason: why,
+      previous_decision_id: last?.decision_id || null,
+    });
+    setWhy("");
+    reload();
+  }
+  return (
+    <section className="panel" id={"row-" + r.row_no}>
+      <header>
+        <h2>
+          行{r.row_no}　{r.quote_key || "入力エラー"}
+        </h2>
+        {last && <Status value={last.decision} />}
+      </header>
+      <code>{r.raw_line}</code>
+      {r.issue ? (
+        <ErrorBox
+          message={[r.issue.field, r.issue.raw_value, r.issue.message].join(
+            " · ",
+          )}
+        />
+      ) : (
+        <>
+          <Facts
+            fields={[
+              ["原表記", r.raw_value + " " + r.raw_unit],
+              ["正規化値（小数）", r.normalized_value],
+              ["観測時刻", dateTime(r.observed_at)],
+              ["クォート版", r.quote_version_id],
+            ]}
+          />
+          <div className="actions">
+            <Field
+              label={"行" + r.row_no + "の判断理由"}
+              value={why}
+              onChange={setWhy}
+            />
+            {["ADOPT", "EXCLUDE"].map((d, i) => (
+              <button
+                key={d}
+                disabled={!why.trim() || task.busy}
+                onClick={() => task.run(() => decide(d))}
+              >
+                {i ? "除外" : "採用"}
+              </button>
+            ))}
+          </div>
+          {r.decisions.map((d: Row) => (
+            <p key={d.decision_id}>
+              {d.decision} · {d.reason} · {d.decision_id}
+            </p>
+          ))}
+        </>
+      )}
+      <ErrorBox message={task.error} />
+    </section>
+  );
+}
+export function ImportDetail({ id }: { id: string }) {
+  const { data, error, reload } = useRecord("/imports/" + id, pending);
+  return (
+    <>
+      <header>
+        <div>
+          <a href={imports}>取込履歴</a>
+          <h1>取込詳細</h1>
+        </div>
+        <a href={base + "/new"}>市場を新規作成</a>
+      </header>
+      <ErrorBox message={error} />
+      {data && (
+        <>
+          <section className="panel">
+            <Status value={data.status} />
+            <Facts
+              fields={[
+                ["取込ID", id],
+                ["ファイル", data.filename],
+                ["市場日", data.market_date],
+                ["成功 / 対象", data.success_count + " / " + data.target_count],
+                ["失敗理由", data.reason],
+              ]}
+            />
+          </section>
+          {data.rows.map((r: Row) => (
+            <ImportRow key={r.row_no} r={r} reload={reload} />
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+
+function QuoteChoices({
+  date,
+  cutoff,
+  selected,
+  setSelected,
+}: {
+  date: string;
+  cutoff: string;
+  selected: string[];
+  setSelected: (s: string[]) => void;
+}) {
+  const p = new URLSearchParams({
+    market_date: date,
+    decision: "ADOPT",
+    observation_cutoff: cutoff,
+    page_size: "500",
+  });
+  const { data, error } = useLoad("/quotes?" + p);
+  return (
+    <>
+      <h2>採用済みクォート</h2>
+      <ErrorBox message={error} />
+      {data?.items.map((q: Row) => (
+        <div className="choice" key={q.decision_id}>
+          <label>
+            <input
+              type="checkbox"
+              checked={selected.includes(q.decision_id)}
+              onChange={(e) =>
+                setSelected(
+                  e.target.checked
+                    ? [
+                        ...selected.filter(
+                          (id) =>
+                            !data.items.some(
+                              (x: Row) =>
+                                x.decision_id === id &&
+                                x.quote_key === q.quote_key,
+                            ),
+                        ),
+                        q.decision_id,
+                      ]
+                    : selected.filter((i) => i !== q.decision_id),
+                )
+              }
+            />
+            {q.quote_key}　{q.raw_value} {q.raw_unit}
+          </label>
+          　<RawLink row={q} />
+        </div>
+      ))}
+      {data && !data.total && (
+        <p>
+          この市場日・観測締切で採用済みのクォートはありません。
+          <a href={imports}>取込・採否へ</a>
+        </p>
+      )}
+    </>
+  );
+}
+export function NewMarket() {
+  const refs = useLoad("/reference-sets"),
+    settings = useLoad("/settings?kind=BUILD&state=PUBLISHED");
+  const [rid, setRid] = useState(""),
+    [sid, setSid] = useState(""),
+    [scope, setScope] = useState(""),
+    [date, setDate] = useState(localDate);
+  const [obs, setObs] = useState(inputTime),
+    [fix, setFix] = useState(inputTime),
+    [why, setWhy] = useState(""),
+    [selected, setSelected] = useState<string[]>([]);
+  const refList =
+      refs.data?.items.filter((r: Row) => r.state === "PUBLISHED") || [],
+    ref = refList.find((r: Row) => r.ref_id === rid) || refList[0];
+  const choices =
+      settings.data?.items.filter((s: Row) => s.ref_id === ref?.ref_id) || [],
+    build = choices.find((s: Row) => s.setting_id === sid) || choices[0];
+  const scopes = ref?.rules.scopes.map((r: Row) => r.scope) || [],
+    currentScope = scopes.includes(scope) ? scope : scopes[0] || "";
+  const task = useTask();
+  async function create() {
+    const r = await api(base, "POST", {
+      market_date: date,
+      scope: currentScope,
+      observation_cutoff: obs,
+      fixing_cutoff: fix,
+      build_setting_id: build.setting_id,
+      ref_id: ref.ref_id,
+      decision_ids: selected,
+      reason: why,
+    });
+    location.href = base + "/" + r.market_id;
+  }
+  return (
+    <>
+      <header>
+        <h1>市場の新規作成</h1>
+        <a href={imports}>市場CSV取込・履歴</a>
+      </header>
+      <section className="panel">
+        <div className="fields">
+          <Select
+            label="参照版"
+            items={refList}
+            id="ref_id"
+            display={refName}
+            value={ref?.ref_id || ""}
+            onChange={setRid}
+          />
+          <Field
+            label="市場範囲"
+            choices={scopes}
+            value={currentScope}
+            onChange={setScope}
+          />
+          <Select
+            label="構築設定"
+            items={choices}
+            id="setting_id"
+            display={settingName}
+            value={build?.setting_id || ""}
+            onChange={setSid}
+          />
+          <Field
+            label="市場日"
+            type="date"
+            value={date}
+            onChange={(v) => {
+              setDate(v);
+              setSelected([]);
+            }}
+          />
+          <Field
+            label="観測締切"
+            value={obs}
+            onChange={(v) => {
+              setObs(v);
+              setSelected([]);
+            }}
+          />
+          <Field label="構築Fixing締切" value={fix} onChange={setFix} />
+        </div>
+        <QuoteChoices
+          date={date}
+          cutoff={obs}
+          selected={selected}
+          setSelected={setSelected}
+        />
+        <div className="actions">
+          <Field label="作成理由" value={why} onChange={setWhy} />
+          <button
+            className="primary"
+            disabled={!why.trim() || !build || task.busy}
+            onClick={() => task.run(create)}
+          >
+            下書きを作成
+          </button>
+        </div>
+        <ErrorBox message={task.error || refs.error || settings.error} />
+      </section>
+    </>
+  );
+}
+
+export function ComponentTable({ m }: { m: Row }) {
+  return (
+    <>
+      {m.components.map((a: Row) => (
+        <article
+          key={a.component_key}
+          className="component"
+          id={"artifact-" + a.artifact_id}
+        >
+          <strong>{a.component_key}</strong>　<Status value={a.state} />
+          {a.artifact_id ? (
+            <>
+              <Facts
+                fields={[
+                  ["構築物ID", a.artifact_id],
+                  ["割引係数", a.nodes[0].adjusted_df ?? a.nodes[0].df],
+                  [
+                    "構築試行",
+                    <a
+                      href={
+                        base +
+                        "/" +
+                        m.market_id +
+                        "/builds/" +
+                        a.build_attempt_id
+                      }
+                    >
+                      {a.build_attempt_id}
+                    </a>,
+                  ],
+                  [
+                    "構築ロジック",
+                    <VersionLink kind="logic" id={a.build_logic_id} />,
+                  ],
+                  ["既知Fixing", a.fixing_count],
+                  ...(a.parent_artifact_id
+                    ? [
+                        [
+                          "BASE",
+                          <a href={"#artifact-" + a.parent_artifact_id}>
+                            {a.parent_artifact_id}
+                          </a>,
+                        ] as [string, React.ReactNode],
+                      ]
+                    : []),
+                ]}
+              />
+              {a.inputs.map((q: Row) => (
+                <p key={q.quote_version_id}>
+                  入力 {q.quote_key}　<RawLink row={q} />　
+                  <code>{q.raw_line}</code>
+                </p>
+              ))}
+            </>
+          ) : (
+            <p>必要な構成が未構築です。</p>
+          )}
+        </article>
+      ))}
+    </>
+  );
+}
+export function MarketDetail({ id }: { id: string }) {
+  const path = base + "/" + id;
+  const {
+    data: m,
+    error,
+    reload,
+  } = useRecord(path, (r) => r.state === "BUILDING");
+  const task = useTask(),
+    [tab, setTab] = useState(
+      location.hash.startsWith("#artifact") || location.hash === "#build"
+        ? "構築"
+        : "入力",
+    ),
+    [why, setWhy] = useState(""),
+    [succ, setSucc] = useState("");
+  const [selected, setSelected] = useState<string[]>([]),
+    [removed, setRemoved] = useState<string[]>([]),
+    [keys, setKeys] = useState(ids);
+  const enabled = (name: string) =>
+    m.actions.find((a: Row) => a.name === name)?.enabled;
+  async function act(route: string, payload: Row = {}, method = "POST") {
+    const data = await api(path + "/" + route, method, {
+      expected_revision: m.revision,
+      ...payload,
+    });
+    if (route === "clones") {
+      location.href = base + "/" + data.market_id;
+      return;
+    }
+    if (route === "builds") setTab("構築");
+    if (route === "quotes") {
+      setSelected([]);
+      setRemoved([]);
+    }
+    reload();
+  }
+  const button = (
+    label: string,
+    name: string,
+    route: string,
+    payload: Row,
+    disabled = false,
+    method = "POST",
+  ) => (
+    <button
+      disabled={task.busy || !enabled(name) || disabled}
+      onClick={() => task.run(() => act(route, payload, method))}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <>
+      <header>
+        <div>
+          <a href={base}>市場一覧</a>
+          <h1>市場詳細</h1>
+        </div>
+        <a href={imports}>市場CSV取込・履歴</a>
+      </header>
+      <ErrorBox message={error || task.error} />
+      {m && (
+        <>
+          <section className="panel">
+            <Status value={m.stopped_at ? "利用停止" : m.state} />
+            <Facts
+              fields={[
+                ["市場ID", id],
+                ["市場日・範囲", m.market_date + " · " + m.scope],
+                ["改訂", m.revision],
+                ["参照版", <VersionLink kind="reference" id={m.ref_id} />],
+                [
+                  "構築設定",
+                  <VersionLink kind="setting" id={m.build_setting_id} />,
+                ],
+                ["ロック時刻", dateTime(m.locked_at)],
+                ["停止理由", m.stop_reason],
+                [
+                  "後継市場",
+                  m.successor_market_id && (
+                    <a href={base + "/" + m.successor_market_id}>
+                      {m.successor_market_id}
+                    </a>
+                  ),
+                ],
+              ]}
+            />
+            <div className="tabs">
+              {["入力", "構築", "QA", "履歴・利用"].map((s) => (
+                <button
+                  key={s}
+                  aria-pressed={s === tab}
+                  onClick={() => setTab(s)}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+          </section>
+          <section className="panel">
+            {tab === "入力" && (
+              <>
+                <h2>選択済み入力</h2>
+                <Grid
+                  items={m.quotes}
+                  columns={[
+                    { key: "quote_key", label: "クォート" },
+                    { key: "raw_value", label: "原値" },
+                    { key: "raw_unit", label: "単位" },
+                    { key: "quote_version_id", label: "クォート版" },
+                    {
+                      key: "import_id",
+                      label: "取込 / 原行",
+                      render: (r) => <RawLink row={r} />,
+                    },
+                  ]}
+                />
+                {enabled("replaceMarketQuotes") && (
+                  <>
+                    <QuoteChoices
+                      date={m.market_date}
+                      cutoff={m.observation_cutoff}
+                      selected={selected}
+                      setSelected={setSelected}
+                    />
+                    {m.quotes.map((q: Row) => (
+                      <label className="choice" key={q.quote_key}>
+                        <input
+                          type="checkbox"
+                          checked={removed.includes(q.quote_key)}
+                          onChange={(e) =>
+                            setRemoved(
+                              e.target.checked
+                                ? [...removed, q.quote_key]
+                                : removed.filter((k) => k !== q.quote_key),
+                            )
+                          }
+                        />
+                        {q.quote_key} を削除
+                      </label>
+                    ))}
+                  </>
+                )}
+                <Field label="操作理由" value={why} onChange={setWhy} />
+                {button(
+                  "入力を差し替える",
+                  "replaceMarketQuotes",
+                  "quotes",
+                  {
+                    reason: why,
+                    replace_decision_ids: selected,
+                    remove_quote_keys: removed,
+                  },
+                  !why || !(selected.length + removed.length),
+                  "PATCH",
+                )}
+              </>
+            )}
+            {tab === "構築" && (
+              <>
+                <h2>構築物</h2>
+                <ComponentTable m={m} />
+                <div className="actions">
+                  {ids.map((k) => (
+                    <label key={k}>
+                      <input
+                        type="checkbox"
+                        checked={keys.includes(k)}
+                        onChange={(e) =>
+                          setKeys(
+                            e.target.checked
+                              ? [...keys, k]
+                              : keys.filter((x) => x !== k),
+                          )
+                        }
+                      />
+                      {k}
+                    </label>
+                  ))}
+                  {button(
+                    "構築を開始",
+                    "startBuild",
+                    "builds",
+                    { component_keys: keys },
+                    !keys.length,
+                  )}
+                </div>
+                <h2>構築履歴</h2>
+                {m.build_attempts.map((b: Row) => (
+                  <p key={b.build_attempt_id}>
+                    <a href={path + "/builds/" + b.build_attempt_id}>
+                      {b.build_attempt_id}
+                    </a>
+                    　{b.status}　{b.reason}
+                  </p>
+                ))}
+              </>
+            )}
+            {tab === "QA" && (
+              <>
+                <h2>構築QA</h2>
+                {button("QAを実行", "runMarketQa", "qa", {})}
+                {m.qa_runs.map((q: Row) => (
+                  <div key={q.qa_id}>
+                    <h3>{q.qa_id}</h3>
+                    <Grid
+                      items={q.checks}
+                      columns={[
+                        { key: "check_no", label: "項目" },
+                        { key: "input_value", label: "市場値（bp）" },
+                        { key: "model_value", label: "再評価値（bp）" },
+                        { key: "residual", label: "残差（bp）" },
+                        { key: "tolerance", label: "閾値（bp）" },
+                        { key: "passed", label: "合格" },
+                      ]}
+                    />
+                  </div>
+                ))}
+                <div className="actions">
+                  <Field label="操作理由" value={why} onChange={setWhy} />
+                  {button(
+                    "市場をロック",
+                    "lockMarket",
+                    "lock",
+                    { qa_id: m.qa_id, reason: why },
+                    !why,
+                  )}
+                </div>
+              </>
+            )}
+            {tab === "履歴・利用" && (
+              <>
+                <h2>履歴</h2>
+                {m.history.map((h: Row, i: number) => (
+                  <p key={i}>
+                    {dateTime(h.recorded_at)}　{h.event}　{h.reason}
+                  </p>
+                ))}
+                <h2>利用ジョブ</h2>
+                {m.job_ids.map((j: string) => (
+                  <p key={j}>
+                    <a href={"/jobs/" + j}>{j}</a>
+                  </p>
+                ))}
+                <div className="fields">
+                  <Field label="操作理由" value={why} onChange={setWhy} />
+                  <Field
+                    label="後継市場ID（任意）"
+                    value={succ}
+                    onChange={setSucc}
+                  />
+                </div>
+                <div className="actions">
+                  {button(
+                    "訂正用に複製",
+                    "cloneMarket",
+                    "clones",
+                    { reason: why },
+                    !why,
+                  )}
+                  {button(
+                    "利用停止",
+                    "stopMarket",
+                    "stop",
+                    { reason: why, successor_market_id: succ || null },
+                    !why,
+                  )}
+                  {button(
+                    "下書きに戻す",
+                    "returnMarketDraft",
+                    "return-to-draft",
+                    { reason: why },
+                    !why,
+                  )}
+                  {button(
+                    "下書き破棄",
+                    "discardMarket",
+                    "discard",
+                    { reason: why },
+                    !why,
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+          {m.state === "LOCKED" && !m.stopped_at && (
+            <a href={"/calculations/pv?market_id=" + id}>この市場で評価</a>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+export function BuildDetail({ mid, id }: { mid: string; id: string }) {
+  const { data: b, error } = useRecord("/builds/" + id, pending);
+  return (
+    <>
+      <header>
+        <h1>構築試行</h1>
+        <a href={base + "/" + mid + "#build"}>市場詳細へ</a>
+      </header>
+      <ErrorBox message={error} />
+      {b && (
+        <section className="panel">
+          <Status value={b.status} />
+          <Facts
+            fields={[
+              ["試行ID", id],
+              [
+                "構築市場",
+                <a href={base + "/" + b.market_id}>{b.market_id}</a>,
+              ],
+              ["構成", b.component_keys.join(", ")],
+              [
+                "構築ロジック",
+                <VersionLink kind="logic" id={b.build_logic_id} />,
+              ],
+              [
+                "Fixing集合",
+                <VersionLink kind="fixing" id={b.fixing_set_id} />,
+              ],
+              ["理由", b.reason],
+            ]}
+          />
+          <h2>この試行の入力</h2>
+          {b.inputs.map((q: Row) => (
+            <p key={q.quote_key}>
+              {q.quote_key}　<RawLink row={q} />　<code>{q.raw_line}</code>
+            </p>
+          ))}
+          <h2>生成した構築物</h2>
+          {b.artifacts.map((a: Row) => (
+            <p key={a.artifact_id}>
+              {a.component_key}　{a.artifact_id}　
+              {a.terminal_df ?? a.annual_spread}
+            </p>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}

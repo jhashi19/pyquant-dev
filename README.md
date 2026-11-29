@@ -1,34 +1,72 @@
 # pyquant
 
-WSL2上でJPY割引債の取引版・市場版・評価ジョブを管理するローカルアプリ。Python 3.12、Node.js 24、PostgreSQL 18を使用する。[環境準備](docs/environment_setup.md)・[段階1の受入条件](docs/design/acceptance.md)
+JPY割引債の取引登録からCSV取込、カーブ構築、QA、市場のロック、PV計算までをブラウザで操作できる。評価結果の償還CFから割引係数・採用したCSVの原行をたどれる。市場を訂正した後も、確定した取引版と市場版を指定して元ジョブを再現できる。[段階1の受入条件](docs/design/acceptance.md)
 
-## 起動と最初の画面確認
+## 本人確認用の起動
 
-プロジェクトルートで、準備済みの専用DBを指定する。下記は本人確認用の例。各ターミナルで同じ環境設定を読み込む。パスワードはWSLユーザーのパスワードファイルから取得する。
+WSL2のPython 3.12・Node.js 24・PostgreSQL 18を使用する。本人確認では対象コミットのクリーンな作業ツリーを開き、専用のロールとDB `pyquant_ui` を用意する。接続はローカルTCP、パスワードはWSLユーザー所有の `~/.pgpass`（600）から取得する。開発・レビューと同時に使う場合のDB・ポートの割当、作業ツリーの作成、DBのUTC設定は環境手順に従う。[環境構築](docs/environment_setup.md)
+
+プロジェクトルートで依存関係を導入する。新しい作業ツリーでは仮想環境も作成する。
 
 ```bash
-export PYQUANT_DSN='host=127.0.0.1 port=5432 dbname=pyquant_ui user=pyquant_ui'
-export PYTHONPATH="$PWD/src"
+python -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r requirements-dev.lock
 npm ci --prefix frontend
-.venv/bin/python -m pyquant.cli migrate
-.venv/bin/python -m uvicorn pyquant.app:app --host 127.0.0.1 --port 8002
 ```
 
-別ターミナルで初期版を公開し、UIを起動する。初期投入は同一操作IDで再送できる。
+評価用wheelを一度ビルドし、実行時の依存ロックと一緒に保管する。同じコミットでも再ビルドによりwheelのハッシュが変わる場合がある。再実行と復元ではここで保存したファイルを使う。
+
+```bash
+mkdir -p dist
+artifact_dir=$(mktemp -d "$PWD/dist/stage1.XXXXXXXX")
+.venv/bin/python -m build --wheel --no-isolation --outdir "$artifact_dir"
+cp requirements.lock "$artifact_dir/"
+export PYQUANT_WHEEL=$(find "$artifact_dir" -maxdepth 1 -name '*.whl' -print -quit)
+export PYQUANT_DSN='host=127.0.0.1 port=5432 dbname=pyquant_ui user=pyquant_ui'
+scripts/run-local
+```
+
+起動スクリプトはDBに番号順のSQLマイグレーションを適用し、API、取込・構築・評価ワーカー各1つ、UIを起動する。Ctrl+Cで終了できる。再起動時は同じ `PYQUANT_WHEEL` と `PYQUANT_DSN` を指定する。既存データを保持したまま再起動できる。APIポートは `PYQUANT_API_PORT`、UIポートは `PYQUANT_UI_PORT` で指定できる。
+
+別のターミナルで、起動した環境のAPIに初期参照版R1と設定版B1・P1・E1を投入する。コマンドは各版のIDを出力し、再送しても同じ版を返す。
 
 ```bash
 PYTHONPATH=src .venv/bin/python -m pyquant.cli seed --api http://127.0.0.1:8002
-PYQUANT_API_URL=http://127.0.0.1:8002 npm run dev --prefix frontend -- --port 5175
 ```
 
-Windowsで `http://localhost:5175` を開く。「割引債を登録」から合成ブックとJPYを選び、購入代金975,000、償還額1,000,000で下書き保存する。契約日程を確認し、理由を入力してコミットする。一覧から同じ取引IDを開き直し、COMMITTED、同じ取引版ID、2件の契約受払を確認する。「版情報」でUIとAPIの完全なGit SHAを照合する。
+Windowsブラウザで [本人確認用UI](http://localhost:5175) を開く。「版情報」でUIとAPIの完全なGit SHAが対象コミットに一致し、未コミット変更が両方 `false` であることを確認する。APIの入出力仕様は [ローカルAPI](http://localhost:8002/docs) で確認できる。
+
+## 順番に画面で確認する
+
+1. **取引**。「割引債を登録」で参照版、合成ブック、JPYを確認する。初期値は買い、約定2025-04-10、受渡04-14、購入代金975,000円、償還2026-04-15、名目・償還額1,000,000円。下書き保存後に契約日程を確認し、理由を入力してコミットする。一覧から同じ取引版を開き直し、支払・償還の2件を確認する。
+2. **市場**。「市場CSV取込・履歴」で市場日2025-04-15、B1を選び、[初回CSV](examples/market.csv)を送信する。行2と行3に理由を入力し、それぞれ採用する。「市場を新規作成」で2行を選び、理由を入れて下書きにする。「構築」で2構成を構築し、「QA」で残差を確認してロックする。JPY基準割引係数は約0.9900988761、信用調整後は約0.98となる。
+3. **評価**。コミットした取引の「この取引を評価」で評価日2025-04-15、市場「最新」、報告通貨未指定を選ぶ。手動確認で実際に登録した版を使う場合、各情報締切には画面を開いた時点の初期値を使える。条件確認画面で市場版とFixing 0件を確認して起動する。「PV結果」に **980,000.00 JPY**、Clean・Dirty各98.000000、償還CF 1件が出る。元ジョブIDと市場IDを控える。
+4. **市場訂正**。元市場の「履歴・利用」から理由を指定して複製する。[訂正CSV](examples/corrected.csv)を別取込で採用する。複製先の「入力」で112.522412817563 bpの行だけを選んで差し替え、再構築・再QA・ロックする。元市場を訂正理由・後継市場ID付きで利用停止する。
+5. **再現**。同じ取引から新たに条件を確認して起動すると、訂正市場で **979,020.49 JPY**。元ジョブの「同一条件で再実行」は別の実行IDで **980,000.00 JPY**。結果の償還CFから構築物を開き、2つの市場が同じ基準カーブと異なるスプレッドのCSV行を指すことを確認する。
+
+設計の指定時刻（M1ロック15:45、M2ロック16:20など）を厳密に再現する自動試験は、専用DB・プロセスの `PYQUANT_CLOCK_FILE` にUTCオフセット付きISO日時を設定する。通常起動の記録時刻には実時計を使う。リースと生存通知には常にPostgreSQLの時計を使う。[合成入力と判定値](docs/design/acceptance.md)
 
 ## 自動検証
 
 ```bash
+(cd frontend && npx --no-install playwright install --with-deps chromium)
 .venv/bin/python -m pytest -q
+npm run generate:api --prefix frontend
 npm run build --prefix frontend
 ```
 
-DB結合試験は一時ディレクトリ内のPostgreSQL 18に専用DBを生成する。API・ワーカーの接続ごとのプール上限は4。マイグレーションは配布物内の番号順SQLを単一トランザクションで適用し、適用済みファイルのSHA-256を検証する。
+pytestは一時ディレクトリ内に専用のPostgreSQL 18クラスタを起動し、試験ごとに空DBを作る。数値回帰、API・ワーカー結合、別DBへのdump/restore、Playwrightによる登録から訂正・再実行までの実ブラウザ試験を含む。Playwrightは空きポートのAPI・UIと実際のwheelに一致する3ワーカーを使用する。API・各ワーカーの接続プール上限は4。OpenAPI型を再生成した後、確認対象のコミットでは `git diff --exit-code -- frontend/src/api-schema.ts` が成功する。
+
+## 保存と復元
+
+`pg_dump -Fc` のDBバックアップ、当時のwheel、対応する `requirements.lock`、Git SHAを保管する。復元は元環境から独立した空DBへ行う。以下は所有者ロールとUTC設定を準備済みの復元専用DBで実行する例。API・ワーカーは準備完了後に起動する。
+
+```bash
+/usr/lib/postgresql/18/bin/pg_dump -Fc -f /tmp/pyquant-ui.dump "$PYQUANT_DSN"
+export PYQUANT_DSN='host=127.0.0.1 port=5432 dbname=pyquant_restore_01 user=pyquant_restore_01'
+/usr/lib/postgresql/18/bin/pg_restore --no-owner --no-acl --single-transaction --exit-on-error -d "$PYQUANT_DSN" /tmp/pyquant-ui.dump
+PYTHONPATH=src .venv/bin/python -m pyquant.cli prepare-restored-db
+PYQUANT_API_PORT=8003 PYQUANT_UI_PORT=5176 scripts/run-local
+```
+
+復元準備はコピー元ワーカーの生存登録を失効させ、残っていた古いリースを回収する。履歴には元の試行と計算ロジック版が残る。復元用の作業ツリー、インストール済み依存版、保管wheel、依存ロックを照合したワーカーで再実行する。利用可能な評価版が一致しないときも、復元した元ジョブのPVと入力版は参照できる。
