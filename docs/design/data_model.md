@@ -1,0 +1,265 @@
+# 段階1のデータモデルと履歴
+
+結果行 `(J1, T1, JPY)` から、償還CF、取引版V1、ロック済み市場M1、その基準カーブと発行体スプレッドの採用CSV行までたどれる構造とする。市場訂正後のJ2と元条件によるJ3も同じ表に別の実行として記録する。以下はPostgreSQLの論理スキーマである。段階1で使う関係と、後続商品のために段階1で決めるキーを示す。[受入条件](acceptance.md)・[業務モデル](overview.md)・[市場構築と商品評価](valuation.md)
+
+## ER図
+
+最初の図は1回のPVから見た入力と市場の来歴を示す。市場は同じ構築物を複数のスナップショットから参照できる。構築物自身は作成時の試行・入力を保持する。
+
+```mermaid
+erDiagram
+    TRADE ||--o{ TRADE_VERSION : has
+    REF_VERSION o|--o{ TRADE_VERSION : validates_at_commit
+    TRADE_VERSION ||--o{ CONTRACT_EVENT : defines
+    TRADE_VERSION ||--o{ TRADE_SNAPSHOT_MEMBER : selected_as
+    TRADE_SNAPSHOT ||--o{ TRADE_SNAPSHOT_MEMBER : contains
+    TRADE_SNAPSHOT ||--o{ CONTEXT_SIDE : fixes_trades
+    FIXING_SNAPSHOT ||--o{ CONTEXT_SIDE : fixes_fixings
+    MARKET_SNAPSHOT ||--o{ CONTEXT_SIDE : fixes_market
+    CALC_CONTEXT ||--|{ CONTEXT_SIDE : contains
+    SETTING_VERSION ||--o{ CALC_CONTEXT : prices_or_executes
+    REF_VERSION ||--o{ CALC_CONTEXT : resolves_terms
+    LOGIC_VERSION ||--o{ CALC_CONTEXT : values_with
+    CALC_CONTEXT ||--o{ JOB : used_by
+    JOB ||--o{ JOB_ATTEMPT : attempted_as
+    JOB_ATTEMPT ||--o{ ATTEMPT_UNIT_STAGING : stages
+    ATTEMPT_UNIT_STAGING ||--o{ ATTEMPT_CURRENCY_STAGING : requires
+    ATTEMPT_UNIT_STAGING ||--o{ ATTEMPT_PV_STAGING : stages_currency
+    ATTEMPT_PV_STAGING ||--o{ ATTEMPT_CF_STAGING : stages_payment
+    ATTEMPT_PV_STAGING ||--o| ATTEMPT_BOND_PRICE_STAGING : stages_price
+    JOB_ATTEMPT ||--o{ JOB_UNIT_ERROR : records_final_errors
+    JOB ||--o{ PV_RESULT : publishes
+    MARKET_SNAPSHOT ||--o{ MARKET_COMPONENT : selects
+    ARTIFACT o|--o{ MARKET_COMPONENT : supplies
+    MARKET_SNAPSHOT ||--o{ BUILD_ATTEMPT : built_in
+    BUILD_ATTEMPT ||--o{ ARTIFACT : produces
+    LOGIC_VERSION ||--o{ BUILD_ATTEMPT : built_with
+    FIXING_SNAPSHOT ||--o{ BUILD_ATTEMPT : fixes_fixings
+    ARTIFACT ||--o{ ARTIFACT_INPUT : consumes_quote
+    QUOTE_VERSION ||--o{ ARTIFACT_INPUT : supplies_quote
+    IMPORT_ROW ||--o| QUOTE_VERSION : normalized_as
+    MARKET_SNAPSHOT ||--o{ QA_RUN : checked_in
+```
+
+次の図のPL・シナリオ・感応度・報告換算は段階2以降で使う。左側の成功判定1件から右側の原通貨行が複数生じる。キーの列順と条件は「CF・結果とカバレッジ」に示す。
+
+```mermaid
+erDiagram
+    JOB ||--o{ OUTPUT_UNIT : counts
+    OUTPUT_UNIT ||--o{ UNIT_CURRENCY : requires
+    OUTPUT_UNIT ||--o{ PV_RESULT : valued_in
+    OUTPUT_UNIT ||--o{ PL_RESULT : explains_pl_in
+    OUTPUT_UNIT ||--o{ SCENARIO_RESULT : shocked_in
+    OUTPUT_UNIT ||--o{ SENSITIVITY_RESULT : bumped_in
+    OUTPUT_UNIT ||--o| REPORT_RESULT : converted_total
+    CONTRACT_EVENT ||--o{ EVENT_PAYMENT : pays
+    EVENT_PAYMENT ||--o{ PV_CF : discounted_as
+    PV_RESULT ||--o{ PV_CF : backed_by
+    EVENT_PAYMENT ||--o{ PERIOD_CF : booked_as
+    PL_RESULT ||--o{ PERIOD_CF : includes
+```
+
+## キー・型・保存規約
+
+- 以下の `PK` は主キー、`UQ` は一意制約、矢印は外部キー（FK）を示す。業務IDと版IDは別の列とし、生成IDとそのFKにはPostgreSQLのネイティブ `uuid` 型を使う。同率の市場版はこの16バイトの型の順序で比較し、照合順序に依存しない。本文の短いIDは試験用の別名。親を持つ版には `UQ(親ID, 版ID)` も設け、前版・明細・採用版が同じ親に属することを複合FKで保証する。履歴の参照先は削除制限とする。
+- 日付は `date`、発効・観測・公表・記録・ロック・実行時刻は `timestamptz`、接続の時刻基準はUTC。範囲は有効時間 `[from,to)`、記録締切は同時刻を含む。受払日やカレンダー収録日には暦日を使う。金額・レート・Fixingの原入力は原表記・単位と有限な `numeric`、ノード・モデル値・残差・PVは丸め前の有限な `double precision`。両型でNaN・正負の無限大を明示的に拒否する。失敗値はSQL NULLと診断で記録する。
+- 検索・FK・単位・金額・版は列又は子表に置く。可変な入力指定の写し、正規化した通信要求、診断の補足だけにスキーマ版付き `jsonb` を使い、書込時に検証する。照会・索引は下記の型付き列を使う。採用集合、曲線点、結果行は個別に検索可能とする。
+
+## 参照データ・設定・実行物
+
+| 関係・キー | 主要列・制約 |
+|---|---|
+| `ref_version`（PK `ref_id`） | セット業務ID、版番号、前版、状態、発効開始・終了、記録・公開時刻、理由。セット内で版番号は一意。通貨・指数・テナー・ブック・発行体・市場範囲の明細は `(ref_id, 業務キー)` で一意。R1の市場範囲は `JPY_SYN`。取引の通貨や市場範囲の業務キーは、使用する公開セットの構成員かを登録・解決時に照合する |
+| `calendar`、`calendar_day_rule`、`schedule_rule` | カレンダーはPK `(ref_id, calendar_key)`、収録両端・週末規則・公表済み／規則生成の区間・取得日・出所・利用条件。休日例外はカレンダー内の日付で一意。用途別規約に日数方式、営業日調整、カレンダーFK、観測シフト・支払遅延を持つ。R1は2020-01-01〜2065-12-31の合成規則 |
+| `setting_version`（PK `setting_id`） | 種別、業務ID、版番号、同種同業務の前版、状態、有効期間・記録時刻・公開時刻・理由。`UQ(種別, 業務ID, 版番号)`。構築、価格計算、実行、シナリオ、感応度、プリセット、ポートフォリオの各型を区別し、参照元では種別付きFK又は対応する型別子表へのFKを使う |
+| `build_rule`、`build_instrument`、`qa_rule`、`pricing_rule`、`execution_rule` | B1に必要な構成キー・依存、採用クォートキー・許容単位、OIS開始／終了・脚・日程規約、log DF補間・外挿禁止、Zスプレッド方式、残差単位・閾値を置く。P1に対応商品、価格用受渡日、信用適用方式とEx-CF、E1に報告通貨・換算時点・方向・集計単位を置く。規則行は親設定版内のキーで一意 |
+| `logic_version`（PK `logic_id`） | セマンティック版、完全なGit SHA、dirtyフラグ、依存ロックと配布実行物の各SHA-256、両保管物の識別子。版情報と両ハッシュの組が一意。構築試行と評価コンテキストが各自の使用版を参照し、評価試行には起動時の実測版も残す |
+
+## 取引とFixingの時点
+
+| 関係・キー | 主要列・制約 |
+|---|---|
+| `trade`（PK `trade_id`）、`trade_version`（PK `trade_version_id`） | 取引ごとの連番、前版、商品、売買、ブック、契約状態、版状態、改訂対象の有効開始・終了、記録・コミット時刻・理由。`UQ(trade_id, version_no)`。商品条件の子表 `discount_bond` は取引版をPK/FKとし、発行体・名目・償還額・購入代金・通貨・約定／受渡／償還日・日程規約を持つ。コミット時に正の名目・日付順・必須条件を検証。取引先・ネッティングセット・CSAの業務IDは任意、それぞれ設定時に関連先を参照する |
+| `trade_effective_slice`（PK `(record_version_id, valid_from)`） | 同一取引の記録版が公表した**有効日程全体**。区間の終端 `valid_to`、該当区間の条件 `terms_version_id` を持ち、両方の版を同じtrade_idへ複合FKで結ぶ。記録版内の有効範囲は重複禁止（時刻範囲の排他制約）。各改訂で変更対象だけを置換し、前後の区間を元の条件版のまま引き継ぐ |
+| `contract_event`、`event_payment` | イベントのPKは `(trade_version_id, event_key)`、受払はこれに `payment_no` を加えたPK。種別、調整前日、通貨、絶対額・方向又は算定規約を記録する。訂正後も同じ経済的受払に同一の `(trade_id, event_key, payment_no)` を継承し、新たな受払には新キーを付ける。V1のBUY_SETTLEとREDEEMは各1受払。コミット時にdiscount_bondの条件から生成し、評価は保存した受払条件と固定した日程規約を使う |
+| `trade_snapshot` と `trade_snapshot_member` | ヘッダPK `trade_set_id`、構成員PK `(trade_set_id,trade_id)`。解決した記録版と条件版に同一取引のFK。条件版が結果に表示する取引版。スナップショット確定後は構成を固定する |
+| `fixing_version` | PK `fixing_version_id`。指数・テナー（翌日物も明示）・観測対象日を業務キーとし、版番号を加えて一意。前版、値・単位・出所、記録・公表・確定時刻、状態。CSV入力は取込原行を参照する。訂正時は同じ業務キーをロックして新版を確定し、旧版の内容・確定時刻を保持する |
+| `fixing_snapshot`、`fixing_member` | PK `fixing_set_id`、構成員PK `(fixing_set_id, Fixing業務キー)`。構成員の業務キーと採用版を複合FKで照合する。締切までに公表・確定済みの候補から該当キーの最新確定版（同時は版番号順）を選び固定する。構築の締切と評価の締切は各使用箇所に保存する。段階1の構築用FB0・評価用F0はともにヘッダあり、構成員0行 |
+
+DRAFTでは償還額など未入力の契約条件にNULLを許す。プレビューとコミットで必須条件を検証し、コミット時に登録検証と契約日程の確認に使った公開済みの `ref_version.ref_id` を `trade_version.ref_id`（FK）へ固定する。契約の詳細画面はこの版で当時の日程を再現する。評価日程については、保存した契約条件と `calc_context.ref_id` で使用規約を特定する。新しいR2を公開した後も、V1の登録根拠と元ジョブC1の評価根拠はそれぞれR1を指す。
+
+`version_state` は4種の列挙値に制限し `NOT NULL` とする。取引版には次の制約を設ける。
+
+```sql
+CHECK (
+    (version_state IN ('COMMITTED', 'SUPERSEDED') AND committed_at IS NOT NULL AND ref_id IS NOT NULL)
+ OR (version_state IN ('DRAFT', 'DISCARDED') AND committed_at IS NULL)
+)
+```
+
+**履歴照会例**。取引ごとに記録締切で記録版を一つ決め、その版の日程の中から業務時点に対応する条件版を選ぶ。条件版の契約状態が `CANCELLED` なら新規解決の対象外とする。合意解約は終了日と精算イベントを持つ条件改訂として扱い、残存する精算受払を保持する。次はT1のみを照会する例である。
+
+```sql
+WITH known AS (
+    SELECT trade_version_id
+    FROM trade_version
+    WHERE trade_id = :trade_id AND committed_at <= :record_cutoff
+    ORDER BY committed_at DESC, version_no DESC
+    LIMIT 1
+)
+SELECT v.trade_id, v.trade_version_id, v.contract_state, v.ref_id
+FROM known k
+JOIN trade_effective_slice s ON s.record_version_id = k.trade_version_id
+JOIN trade_version v ON v.trade_version_id = s.terms_version_id
+WHERE s.valid_from <= :business_at
+  AND (s.valid_to IS NULL OR :business_at < s.valid_to)
+```
+
+V1は04-10に発効・コミット。別の履歴試験で04-10発効のV2を04-16にコミットすると、業務時点が04-15でも、記録締切04-15ならV1、04-16のコミット以後ならV2を返す。現在の版状態が `SUPERSEDED` のV1も当時の候補になる。後続版のコミットはtrade親行をロックし、想定前版を照合した上で、旧版の状態、新版のコミット時刻、全区間と監査を同時確定する。下書き・破棄版の `committed_at` はNULLである。[業務モデルの時系列](overview.md#市場訂正と再実行の時系列)
+
+## 取込・市場構築・ロック
+
+| 関係・キー | 主要列・制約 |
+|---|---|
+| `import_batch`、`import_row`、`import_error` | 取込ごとに新ID、市場日、元ファイル名・出所、B1のFK、原本（`bytea`）、依頼／開始／終了・状態・件数・終了理由。現行試行ID・取得時に加算する試行番号・リース期限を保持する。行PK `(import_id,row_no)` にUTF-8の原行・原表記・単位を置く。行エラーは同じ行と列・コード・理由へ結ぶ |
+| `quote_version`、`quote_decision` | 各有効行からPK `quote_version_id`、業務 `quote_key`、原行FK（一意）、十進正規化値・単位・観測日時・情報源を生成。判断はPK `decision_id` ごとに採用／除外、版・理由・時刻を追記。採用済みの履歴は後の判断後も参照可能 |
+| `market_snapshot`、`market_quote`、`market_stop` | PK `market_id`、市場範囲・市場日、採用最終観測時点、構築用締切、B1・R1・指定構築logic_id、親市場ID、状態・内容の改訂番号 `revision`、作成／ロック時刻。`market_quote` はPK `(market_id,quote_key)`、選択版・その版を採用したdecision_idと流用元を参照。停止記録はPK/FK `market_id`、停止時刻、理由、任意の後継市場FK。複製元・後継には別IDを要求する |
+| `market_component` | PK `(market_id,component_key)`、構築対象・状態・採用artifact_id（未構築時NULL）。構成キーは種別付き。割引は（CF通貨,担保通貨）、信用調整は（発行体,CF通貨,担保通貨,方式）、予測は（指数,テナー）。キーの型別に必須列と一意制約を持つ |
+| `build_attempt`、`artifact`、`curve_node`、`issuer_spread` | 試行PK `build_attempt_id` に下書き市場・開始時revision、B1・R1・構築用Fixing集合と締切、実際のlogic_id、開始／終了・状態・反復等を記録。`artifact` はPK `artifact_id`、構成キー・作成試行FK、原点と適用区間。ノードはPK `(artifact_id,node_date)`、有限な基準DF、補間規約。信用構成はPK/FK `artifact_id` に年率s・方式を持ち、基準カーブ版は依存関係で固定する |
+| `artifact_input`、`artifact_dependency` | 前者のPK `(artifact_id,quote_key)` に `quote_version_id`、後者のPK `(artifact_id,role,parent_artifact_id)` に参照先の構築物を記録。依存先は作成済みの版で循環を禁止する。信用構成からZクォート版と役割BASEの基準構築物を、基準構築物からOISクォート版をたどる |
+| `qa_run`、`qa_check`、`warning_ack` | QA試行PK `qa_id` に市場・revision・B1・対象構成とそのartifact_id（集合は子行）を固定。チェックPK `(qa_id,check_no)` に対象、入力値・モデル値・符号付き残差・単位・閾値、重み（必須／警告）、合否・診断。警告確認は対象チェックへのFKと主体・理由・時刻。ロック時にmarket_snapshotへ合格した現在のqa_idを紐付ける |
+
+**市場のトランザクション境界**
+
+取込の完了と回収は、同じ取込親行をロックした後のDB時計でRUNNING・現行試行ID・リース期限を照合する。期限内の完了時に原行・クォート版・行エラー・件数・終端状態を一括保存する。失効時は現行ID・期限を解除し、試行ID・番号・理由を監査に記録する。初回を含む3回のうち1・2回目は同じ取込をQUEUEDへ戻し、3回目はFAILED・`IMPORT_LEASE_EXPIRED`・終了時刻を同時確定する。失効した試行からの行は0件で、原本は再取得できる。
+
+1. 採否はクォート版をロックして判断履歴に追記する。下書き作成・差替えで新たに選ぶ判断は、対象クォート版を一定のID順にロックして現行の採用判断と照合する。下書きの採用行・設定を変更する操作は市場親行を先にロックし、状態と画面で読んだrevisionを照合する。改訂番号を進め、依存グラフに沿って対象を要再構築、QAを要再確認にする。終了済みの試行・QAは過去履歴として残す。試行開始時の入力集合（採用版・構成・依存版）は試行の子行に固定する。構築物を流用する場合も、対象の市場日・構成・入力集合・B1・R1・使用Fixing・構築ロジック版の一致を確認する。
+2. 構築開始は同じ市場親行をロックし、試行・初回のリース期限・`market_snapshot.current_build_attempt_id`・`BUILDING` を一括確定する。親の現行試行は `(market_id, current_build_attempt_id)` の複合FKでその市場の試行を指す。ワーカーは `build_attempt.heartbeat_at` と `lease_expires_at` を更新する。更新・完了とも親を先にロックし、その後のDB時計で「BUILDING・同一試行ID・開始時と同じrevision・期限内」を確認する。完了時は構築物と診断を登録し現行試行IDを解除する。失敗は `BUILD_FAILED`、必須構成に残作業がある部分成功は `DRAFT`、全て揃えば `QA_PENDING`。必須QA不合格は `QA_FAILED`。
+3. ロックは同じ市場親行をロックし、現在の採用版集合・設定・構築物の依存版／試行・QA対象・許容警告を突き合わせ、`LOCKED`・ロック時刻・qa_id・監査を同時確定する。ロック後は親内容と子の採用行・ノード・QAを固定する。市場・子表の更新経路で親状態を検証し、共有する構築物は作成後追記専用とする。利用停止はmarket_stopへの追記。M2は新規下書きとして別の市場行を持ち、元の採用行と再利用した構築物の出所を保持する。
+4. 最新の新規選択は同一市場範囲で `LOCKED`、停止記録なし、市場日≦評価日、最終採用観測時点・ロック時点≦市場情報締切を満たす行から、市場日・最終採用観測時点・ロック時点・market_idの降順で1件取る。現在の停止有無は受付時にも同じ親行のロック下で検証する。[受入ケースA02–A04・A09](acceptance.md#段階1の受入ケース)
+
+APIの起動時と稼働中の定期回収処理が、構築ワーカー停止中も期限切れの `BUILDING` を処理する。市場親行ロック取得後に状態・試行ID・revisionと `lease_expires_at < 判定時刻` を再確認し、試行に `BUILD_LEASE_EXPIRED`・終了時刻、実行中の対象構成に失敗、市場に `BUILD_FAILED`・現行試行ID解除を同時記録する。旧試行の遅延書込みは回収前でも期限条件で拒否する。利用者は構築失敗・QA待ち・QA失敗から `DRAFT` に戻し、新しい試行IDで再構築できる。これら3状態と下書きからは理由付きで `DISCARDED` にできる。
+
+## コンテキスト・ジョブ・試行
+
+| 関係・キー | 主要列・制約 |
+|---|---|
+| `calc_context`（PK `context_id`） | 計測種別・目的、元の動的指定、解決時刻、参照データ基準時点・ref_id、価格・実行設定版、評価版 `eval_logic_id`、報告通貨（任意）。利用時はシナリオ／感応度定義版、プリセット・ポートフォリオの元版も参照する。確認は整合した読み取りスナップショットで全体を解決し、子行と一括保存、失敗時は全体をロールバック |
+| `context_side`、`context_trade` | 側のPK `(context_id,side)`。評価日、取引基準時点・記録締切、trade_set_id、市場情報締切・market_id、Fixing利用可能時点・fixing_set_id。PVはBASEが1行、PLはBASE・COMPAREの2行。取引ごとの確定担保通貨は `(context_id,side,trade_id)` に保存し、側のtrade_set_idと構成員に複合FK。割引に使用する通貨・CSAと報告通貨を個別に記録する |
+| `job`（PK `job_id`） | context_id、操作種別、依頼キー、正規化要求、元ジョブFK（再実行時必須）、状態、受付結果・理由、依頼／開始／終了時刻、現行試行ID・公開試行ID、進捗、対象・成功・失敗件数。`UQ(操作種別,依頼キー)`。新規起動に限るcontext_idの部分一意索引で単回使用を保証する。再実行は元コンテキストへの複数の参照を許す |
+| `job_attempt`、`worker_runtime` | 試行PK `attempt_id`、job_id、試行番号（同一ジョブ内で一意）、ワーカーの起動ID、実測logic_id、実行物・依存ロックの照合結果、開始・終了・ハートビート・リース期限、終了理由。`(job_id,attempt_id)` に対するFKで現行／公開試行の所属を検証。稼働登録はプロセス起動ごとのID、用途、実測版・両ハッシュ、`last_seen_at`、停止時刻 `stopped_at` を持つ |
+| `audit_event` と対象別の履歴 | 操作ID・主体（本人／スクリプト／ワーカー）・記録時刻・操作・旧状態／新状態・理由。対象版／市場／ジョブ／試行との対応は型別FKで保持し、状態変更と同じコミットで追記する。取込・構築試行と評価ジョブは固有の状態を持ち、ジョブ一覧では処理種別と元IDを表示する |
+
+HTTPの作成・更新で複数の監査行を残す場合、同じ操作IDの下でイベント連番を付ける。評価起動・再実行はjobの依頼キーで照合する。他の書込みは操作IDで一意な受付記録に、操作・対象・正規化要求のハッシュ・確定応答を保存し、監査行、業務更新と同時にコミットする。CSVの場合は照合対象に原本のハッシュも含む。[HTTPと型の共通契約](execution_api.md#httpと型の共通契約)
+
+### 稼働評価版の選択
+
+生存判定・リースにはDBの時計を使う。段階1の運用初期値は生存通知10秒間隔、生存TTL 30秒、評価・構築・取込試行のリース60秒（10秒間隔で更新）、APIの回収間隔10秒。有効期限ちょうどまで有効、超過で失効とする。生存通知はアイドル中も送る。試行のリースはその試行の更新時だけ延長する。停止登録済みの起動IDへの通知は拒否する。
+
+| 操作 | 対象ワーカーと判定 | 不成立時 |
+|---|---|---|
+| 新規条件確認・新規起動 | 用途が評価、`stopped_at IS NULL` かつ `last_seen_at + TTL >= 判定時刻` の稼働登録を使う。全台の実測版・両ハッシュが版記録と照合でき、組が1種類なら、その版を確認時に固定する。起動時は同じ規則でC1の評価版と照合する | 0台、照合不能、異なる版の混在は理由を区別する。確認は422でコンテキスト・ジョブ0件。未使用C1の起動は版の変更も含め409・拒否ジョブ1件 |
+| 同一条件再実行 | 元ジョブが下記の対象状態で、元評価版・両ハッシュと一致する生存中の評価ワーカーが1台以上なら受付可能。他版との併存時も元版のワーカーが担当する | 元状態が対象外なら409・追加ジョブ0件。対象状態で一致0台は旧ジョブの参照と理由を表示。直接起動は409・拒否ジョブ1件 |
+| 待機ジョブの取得 | 自身が生存中で両ハッシュを照合済みの評価ワーカーだけが `job.status = 'QUEUED'` かつ `calc_context.eval_logic_id = 自身のlogic_id` の行を `FOR UPDATE OF job SKIP LOCKED` で取得する。試行開始直前にも元版・両ハッシュを照合する | 一致ワーカー不在の間は `QUEUED` で待機し、理由を表示。利用者の取消又は一致版の復帰で進む |
+
+### 受付・取消・試行の排他
+
+- 最初に操作・依頼キーと全パラメータの正規化値を照合する。既存の同一要求は既存ジョブ、新しい内容とのキー競合・別キーでの確認済み条件再使用は409で新行0件。新規起動はコンテキスト・選択市場の行をロックし、利用可否・評価用稼働版を再検証する。キー、コンテキスト消費、ジョブ・遷移履歴を同一トランザクションで確定する。同時挿入で一意制約に当たった側は短い取引をやり直し、確定したキーと要求を再照合する。
+- 新規PVは使用可能ならキューへ進め、受付時の市場停止・ロジック不一致なら `REJECTED` と理由を記録し、試行・結果は0件。別キーの同一条件再実行は元ジョブ行をロックし、`COMPLETED, COMPLETED_WITH_ERRORS, FAILED, CANCELLED` のいずれかであることを最初に検証する。REJECTED・非終端なら `SOURCE_JOB_NOT_REPLAYABLE`（409、job_idはnull）で新規行を作らない。対象なら元C1の入力で評価用L1と両ハッシュを照合する。市場M1の停止記録を表示し、一致版でJ3を受付、不一致なら拒否ジョブ1件を記録する。[起動と再送の判定](overview.md#起動と再送の判定)
+- 取得時に試行IDとリース期限（NOT NULL）を割り当てて `RUNNING` を確定する。試行の生存通知・中間書込み・完了は同じ親ジョブ行を排他ロックし、取得**後**に `clock_timestamp()` を一度読んで判定する。トランザクション開始からロック待ちの間に期限を越えた試行も失効となる。対象試行を `(job_id, current_attempt_id)` で結合し、次の4条件が揃った場合にだけ計算値を保存できる。
+
+```sql
+job.status = 'RUNNING'
+AND job.current_attempt_id = :attempt_id
+AND job.published_attempt_id IS NULL
+AND job_attempt.lease_expires_at >= :checked_at
+```
+
+| 親行ロック下で確認した状態 | その場で確定する操作 |
+|---|---|
+| `QUEUED`・現行試行なしで取消 | APIが同じトランザクションで `QUEUED → CANCEL_REQUESTED → CANCELLED` の2遷移を監査に記録する。新規試行0件・正式結果0件。再試行待ちなら過去の失効試行を保持する |
+| `RUNNING` で取消が先 | APIが `CANCEL_REQUESTED` を確定。現行・期限内のワーカーは次の通知・中間書込み・完了時に計算を止め、試行の取消終了・`CANCELLED` を一括確定する。この経路で正式表への書込み・リース延長は0件 |
+| `CANCEL_REQUESTED` でリース失効 | 定期回収が親ロック後に状態・現行ID・期限を再確認して `CANCELLED` を確定。新試行は0件。旧ワーカーによる終端更新も拒否する |
+| `RUNNING` でリース失効 | 回収は親ロック取得後の状態・現行ID・期限を再確認し、現行試行に終了理由 `LEASE_EXPIRED` と終了時刻を記録、`current_attempt_id=NULL` とする。同じコミットで計3回の上限未満なら `RUNNING → QUEUED`、3回目なら基盤障害の `FAILED` を確定し遷移を監査する。回収では新試行を作らず、一致版のワーカーによる次の取得又は待機中の取消に進む |
+| 完了公開が先に確定し、後から取消 | APIは確定済みの終端状態・公開試行IDを返す。再度の完了通知も既存の結果を保持する |
+
+### 試行別の明細と終端時の公開
+
+| 関係 | キーと内容 |
+|---|---|
+| `attempt_unit_staging`、`attempt_currency_staging` | PKは `(job_id,attempt_id,unit_id)` と同キー＋結果通貨。試行の複合FK、対象取引、必要な通貨、計算状態・診断を保持する |
+| `attempt_pv_staging`、`attempt_cf_staging`、`attempt_bond_price_staging` | 各正式表のPKにattempt_idを加える。PVは同じ試行の単位・通貨に、CF・債券価格は同じ試行のPVに複合FKで結ぶ。未完了チャンク・失効した試行も試行IDで識別する |
+| `job_unit_error` | 全出力単位の計算失敗が確定した場合の診断。段階1のPKは `(job_id,trade_id,result_ccy)`。unit_id、確定元attempt_id（ジョブとの複合FK）、コード・原因を保存する。明細APIはこの表から通貨と `pv: null` を返す |
+
+完了時は上記4条件を検証し、`(job_id, 現行のattempt_id)` でステージングを絞る。コンテキストから求めた対象単位・必要通貨が全て成功又は診断付き失敗に確定したことを照合する。明細・件数・試行終了・終端状態は一つのトランザクションで確定する。`job.status` はNOT NULLとし、`CHECK ((status IN ('COMPLETED', 'COMPLETED_WITH_ERRORS')) = (published_attempt_id IS NOT NULL))` で公開済み状態と公開試行IDの対応を保証する。`FAILED` にはジョブの終了理由として全件計算失敗か基盤障害かも記録する。
+
+| 終端状態・理由 | 正式結果・診断の保存と参照 |
+|---|---|
+| `COMPLETED`／`COMPLETED_WITH_ERRORS` | 当該試行の単位・必要通貨・PV・CF・債券価格を正式表へ一括反映する。失敗単位は状態とコード、失敗のPV行はNULL、金額集計は成功単位のみ。失敗単位の途中CF・途中価格は診断用にステージングに留める |
+| `FAILED`・全単位の計算失敗 | 全件の確定診断を `job_unit_error` へ転記し、対象N・成功0・失敗Nを保存。正式結果表は0行。明細APIから各失敗の対象と理由を照会できる |
+| `FAILED`・基盤障害 | 保存失敗時は完了トランザクションをロールバック。再試行上限等で確定不能となった時点でジョブ・試行に障害理由を保存。正式結果・確定した単位診断とも0行 |
+| `CANCELLED`／`REJECTED` | 正式結果は0行。取消時の途中明細は試行ID付きの診断照会に限る。受付拒否はジョブの拒否理由を返す |
+
+受入ケースでは取消と公開の両順序、失効後かつ回収前の遅延完了、旧試行にだけ残った行を個別に検証する。[受入条件](acceptance.md#段階1の受入ケース)
+
+## CF・結果とカバレッジ
+
+| 関係 | 主キー・根拠・集計規約 |
+|---|---|
+| `output_unit`、`unit_currency` | 出力単位のPK `(job_id,unit_id)`、対象trade_id・種別・成功状態・診断。種別別の一意制約はPV/PLが（ジョブ,取引）、シナリオが（ジョブ,取引,シナリオ項目）、感応度が（ジョブ,取引,定義版の出力項目）。項目IDは該当定義に対するFK。必要な原通貨は `(job_id,unit_id,result_ccy)` で列挙する。通貨行の所属取引と項目も単位に対する複合FKで一致させる |
+| `pv_result`、`bond_price` | PVのPK `(job_id,trade_id,result_ccy)`、unit_id、使用取引版、原通貨PV・モデル・状態・診断。成功なら有限なPV、失敗ならNULLとコード。`bond_price` は成功した割引債のPV行と1対1で、価格用受渡日、Clean・Dirty・経過利息、額面100当たりの単位を持つ。償還日決済後も価格日tと3値すべて0の1行を保存し、`pv_cf` は0行 |
+| `pv_cf` | PV行と該当event_paymentを複合FKで参照し、PK `(job_id,trade_id,event_key,payment_no)`。使用取引版、調整前日・計上日、原通貨・符号付き額、割引に使った構築物 `discount_artifact_id`、係数・割引額を持つ。使用する構築物が当該側の市場に属することを保存時に照合。残存CFが空でも結果行は残す |
+| `pl_result`、`period_cf`（段階2） | PLもPK `(job_id,trade_id,result_ccy)`。両端のPV・期間CF・PL・状態。期間CFは `(job_id,trade_id,event_key,payment_no)` で一意、支払の根拠版と計上日・額・通貨を持つ。二時点の入力とは別にコンテキストに期間イベントの採用版・必要な判定時点の市場／Fixing・換算規則を固定し、期間内だけ保有した取引を含める。契約上存在しない側は寄与0、不足はNULL。仮想PLの条件版は両側とも基準側を参照する |
+| `scenario_result`、`sensitivity_result`（段階2以降） | PKは順に `(job_id,trade_id,scenario_item_id,result_ccy)`、`(job_id,trade_id,sensitivity_output_id,result_ccy)`。項目は定義版内の一意な項目版ID。感応度ではファクター・バケット・幅・単位・差分方式・再構築範囲を特定する。基準・方向別の評価と使用市場を保存し、必要な両方向完了で1件成功 |
+| `report_result`、換算根拠（段階2以降） | `(job_id,unit_id)` ごとに指定した報告通貨での合計・換算状態を持つ。構成額ごとに元通貨・金額・適用側又は期間受払ID、換算時点・市場版・市場スポットS・向き・スポット受渡日を固定。両端PVには各時点のS、期間CFにはE1の換算時点（初期は比較日）を使う。換算不足はこの集計から当該単位を除いて件数を別記する |
+
+段階1の報告通貨未指定ではreport_resultは0行。全原通貨が揃ったoutput_unitだけを成功件数と金額集計に入れる。カバレッジは成功単位数／対象単位数で保存・表示し、通貨行数や処理進捗は別に記録する。後続の結果表は各段階で追加しても、次の入力・件数を格納できるキーを使う。[設計計画の共通設計](../design_plan.md)・[UI方針9章](../plan_UI.md)
+
+| 後続段階でこの粒度を使う例 | 保存行・成功の期待 |
+|---|---|
+| JPY建てFXオプション本体+2,000 JPY・未払プレミアム−10 USD | 同一ジョブ・同一取引のPVはJPYとUSDの2行、成功単位は1件。1 USD=150 JPYで報告通貨JPYを指定した場合のみ別表に+500 JPY。USD支払日のPLにはUSD行と支払CFが残る |
+| 同じ金利バンプを複数取引が使用 | ジョブ内の市場準備を（基準市場版, 変化定義版・項目, バケット, 方向, 参照版, 構築設定版, ロジック版）で一意にし、各取引の方向別評価から共有市場を参照する。1取引・2バケットで片方の市場だけ失敗なら成功1・失敗1、カバレッジ1/2 |
+
+## サンプル行と逆引き
+
+以下は全て受入例と同じ業務日・JST。V1、原行、構築物、スナップショットはジョブ間で参照を共有する。基準割引係数と信用調整後係数の導出式は数理設計に従う。[市場構築](valuation.md#市場構築)・[受入ケースA07・A08](acceptance.md#段階1の受入ケース)
+
+| 行（試験内の別名） | 主要な値・参照 |
+|---|---|
+| V1、TS1 | T1・SYN-BOOK-1・JPY・買い。V1のコミット時参照データはR1、TS1の構成員は（T1,V1）。04-14のBUY_SETTLEと2026-04-15のREDEEMを各1件定義。CSA IDはNULL、C1のcontext_tradeで担保JPYに解決 |
+| QO1、QZ1、QZ2 | 取込I1のCSVデータ行1・2がOIS 1.000000 %とZ 102.522412817563 bp。別取込I2のデータ行1はZ 112.522412817563 bp。ヘッダーを1行目とする原ファイル上の行番号は順に2, 3, 2。採用版ごとに当時の判断IDを保持 |
+| D1、Z1、Z2 | D1のTノードは0.990098876056846、入力QO1。Z1・Z2とも基準依存はD1、直接入力は各QZ1・QZ2。Z1の年率0.0102522412817563、Z2は0.0112522412817563。各作成試行からB1・R1・FB0・構築logic_idを参照 |
+| M1、M2 | 市場日04-15、最終観測15:00。M1はD1・Z1を15:45にロック。M2はM1から複製しD1・Z2を16:20にロック、各市場に自身のQA。M1に16:25の利用停止と後継M2を追記 |
+| C1、C2 | BASE側の評価日04-15、取引基準・記録締切、Fixing利用可能・参照基準は16:00、TS1・F0・R1・P1・E1・評価用L1、報告通貨NULL。C1は市場締切16:00でM1、C2は市場締切16:30でM2 |
+| J1、J2、J3 | J1→C1、J2→C2、J3→元J1・C1。各PVは（J1,T1,JPY）980,000.000000、（J2,T1,JPY）979,020.489837、（J3,T1,JPY）980,000.000000。各1単位・1通貨・償還CF1行。J1のCFはREDEEMの1番、係数0.98、金額+1,000,000 JPY |
+
+J1の採用クォートの逆引き例を示す。価格を計算したZ1から依存先D1までさかのぼり、M1が採用した同じ版の原行を表示する。J2に替えるとスプレッドだけがI2へ切り替わり、J3ではJ1と同じ2行を返す。
+
+```sql
+WITH RECURSIVE used(artifact_id) AS (
+    SELECT discount_artifact_id FROM pv_cf
+    WHERE job_id = :job_id AND trade_id = :trade_id AND result_ccy = :ccy
+    UNION
+    SELECT d.parent_artifact_id
+    FROM used u JOIN artifact_dependency d ON d.artifact_id = u.artifact_id
+)
+SELECT q.quote_key, q.quote_version_id, m.decision_id, r.import_id, r.row_no, r.raw_line
+FROM used u
+JOIN artifact_input i ON i.artifact_id = u.artifact_id
+JOIN quote_version q ON q.quote_version_id = i.quote_version_id
+JOIN import_row r ON (r.import_id, r.row_no) = (q.import_id, q.row_no)
+JOIN job j ON j.job_id = :job_id
+JOIN context_side s ON s.context_id = j.context_id AND s.side = 'BASE'
+JOIN market_quote m ON m.market_id = s.market_id AND m.quote_key = q.quote_key
+                   AND m.quote_version_id = q.quote_version_id
+ORDER BY q.quote_key
+```
+
+取引・設定の逆引きは `pv_result → job → calc_context` でP1・E1・評価用L1・R1、BASE側からTS1の構成員（T1,V1）、F0・M1を引く。構築物からbuild_attemptを経てB1・構築時R1・FB0・構築用logic_idを引く。履歴表示・同一条件再実行ともこの経路を使い、停止理由をM1に添える。参照側FK、取引の `(trade_id,committed_at,version_no)`、市場範囲と最新選択の並び順、Fixing業務キーと確定時刻、待機ジョブの状態・依頼時刻に索引を設ける。
+
+## 初期投入・マイグレーション・復元
+
+1. 空の開発・本人確認用DBと独立したテスト用DBへ、順序・識別子・内容ハッシュを記録する版管理済みマイグレーションを適用する。PK/FK・一意／排他・有限値・状態と値の整合制約を作成する。既存DBの更新は新しい列・表を用意し、旧行の根拠版で埋めて件数・参照を検証してから制約を有効にする。根拠不明の旧行を現在の版で埋める移行は失敗とする。
+2. 管理スクリプトはAPIと共通の検証を通す。R1を下書き→検証→公開、B1・P1・E1を下書き→検証して公開。版の公開時に内容と型別子行を固定する。各下書きの破棄、公開設定の利用終了は状態・理由・時刻・監査を一括保存し、使用済み版を保持する。シードは安定した業務キー・版番号・内容の照合で再投入可能とし、同じ版の内容違いは新版として扱う。動作確認用のT1・CSVは通常のコミット・取込経路を通す。L1は実際の保管物・起動版から登録する。
+3. 移行前のDBをバックアップし、DBダンプ、適用済みスキーマ版、構築・評価の実行物と依存ロック・版記録を組にして保管する。別の空のPostgreSQL 18系DBへ `pg_restore` で復元し、マイグレーション履歴、FK・件数、M1/M2のノード・入力原行・QA・停止履歴、J1の結果・イベント・全使用版を確認する。
+4. 復元DBに接続した評価ワーカーを保管物から事前起動する。L1の両ハッシュを照合し、J1を新規ジョブとして再実行して98万円・成功1件・市場の構築試行増分0件を確かめる。不一致では元結果を表示でき、再実行要求は理由付きで拒否される。移行失敗時は移行前ダンプを別DBへ復元してこの照合を通し、利用先を戻す。重複依頼、差戻し・再構築、失効試行の遅延書込み、復元後再実行は実PostgreSQL結合試験の対象とする。[受入ケースA03・A06・A08–A11](acceptance.md#段階1の受入ケース)・[実装方針](../implementation_policy.md)

@@ -1,0 +1,16 @@
+.venv/
+node_modules/
+.env
+.env.*
+*.env
+!.env.example
+build/
+dist/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+playwright-report/
+test-results/
+*.pyc
+*.dump
+.pgpass

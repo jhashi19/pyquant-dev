@@ -1,0 +1,276 @@
+# 段階1のジョブ実行とAPI
+
+受渡済みJPY割引債T1を登録し、ロック済み市場M1でPVを計算する。市場をM2へ訂正した後、新規評価J2ではM2を使い、J1からの同一条件再実行J3ではM1を使う。クライアントは確認済みコンテキストID又は元ジョブIDを渡し、ワーカーはそこに固定した入力を読む。[業務モデル](overview.md)・[数理設計](valuation.md)・[受入条件](acceptance.md)
+
+## HTTPと型の共通契約
+
+ブラウザと検証用スクリプトは同じローカルHTTP APIを使う。下表のパスには `/api/v1` を付ける。FastAPIの `/openapi.json` を実装時の型生成元とし、各操作に表の `operationId` を付ける。本文のT1・M1等は生成されたUUIDの別名である。
+
+| 項目 | OpenAPIと保存・表示の対応 |
+|---|---|
+| ID・日付 | 生成IDは `string/uuid`、業務キー（ブック、クォート識別子等）は文字列。業務日は `string/date`、時刻はUTCオフセット必須の `string/date-time`。サーバーがコミット・ロック・受付時刻を記録する。画面の時刻はAsia/Tokyo |
+| 数値 | 契約額・入力クォート・正規化した十進値は桁を保持する文字列。計算したPV・係数・残差は丸め前の有限なJSON数値。金額には通貨、残差には単位が付く。失敗額は `null` と診断コード。比率の分子・分母と処理件数は整数 |
+| 操作・エラー | 詳細の `actions[]` は `{name, enabled, reason_code, message}`。更新時はサーバーで再判定。失敗応答は共通型 `ApiError`。400は解釈不能な要求、404は指定IDなし、422は項目又は入力の組合せが不適格、409は競合・状態不適合。項目不備は `issues[]` に対象・項目・理由を返す。市場・取引版の更新競合では `conflict` にロック下で読んだ現在状態と市場の改訂番号又は取引版の編集トークンを返す |
+| 一覧 | 応答は `{items, page, page_size, total}`。1始まりのページ、初期50件。APIがフィルタ→型付きのソート→ページングを行う。指定列で同値ならID昇順、NULLは末尾。文字列化した名目で大小を決めない。取引一覧・市場一覧の行にはそれぞれ取引ID＋表示版ID、市場IDを含める |
+| 書込みと通信断 | 評価の起動と再実行には後述の依頼キーを使う。その他の作成・更新ではクライアントが操作ごとのUUIDを `X-Operation-Id` に付けて送る。APIは監査の操作IDと対象・要求・処理結果を同じDB更新で記録する。同じ操作IDの再送には既存の対象IDと受付結果を返し、内容違いは409。同時要求は操作ID単位で直列化する。意図した再取込・再構築は新しい操作IDとなる |
+
+### 参照・環境の取得
+
+| operationId・要求 | 200応答と用途 |
+|---|---|
+| `getApiVersion` GET `/system/version` | `{component:"api", version, git_sha, dirty}`。稼働中API自身の完全なGit SHA、ビルド元の未コミット変更有無。UIは配信されたUIビルドの同じ2項目を別に表示する |
+| `listRefSets` GET `/reference-sets`、`getRefSet` GET `/reference-sets/{ref_id}` | 公開候補、及び指定版の有効期間・公開時刻、通貨・ブック・発行体・指数・カレンダー・用途別規約・市場範囲 `scopes[].scope`（R1には `JPY_SYN`）。一覧に `ref_as_of` を渡すと下記の条件確認と同じ候補を同じ優先順で返す。履歴照会は指定版 |
+| `listSettings` GET `/settings`、`getSetting` GET `/settings/{setting_id}` | `kind,state` で候補を取得。指定版の業務キー・版番号・前版・状態・規則と単位。段階1の管理スクリプトで検証・公開したB1・P1・E1を選択できる |
+| `getFixingSet` GET `/fixing-sets/{fixing_set_id}`、`getLogicVersion` GET `/logic-versions/{logic_id}` | 前者は構成件数・採用版リスト（F0は0件・空配列）。後者はセマンティック版、完全なGit SHA、dirty、実行物・依存ロックの各SHA-256。構築試行と評価コンテキストから各自の使用版を参照する |
+
+管理スクリプトは `createRefSet` POST `/reference-sets` でセット業務キー・版番号・有効期間・構成・理由を送り、201でDRAFTのR1を得る。`validateRefSet`、`publishRefSet`（POST `/reference-sets/{ref_id}/validate`、`/reference-sets/{ref_id}/publish`）で順にVALIDATED、PUBLISHEDを200で返す。続いて `createSetting` POST `/settings` で種別・業務キー・版番号・規則・理由を登録し、`publishSetting` POST `/settings/{setting_id}/publish` で規則と参照先を検証してB1・P1・E1を公開する。未公開の参照先や単位不備は422。同じ業務キー・版番号を再投入する際は既存内容を照合し、内容違いは409で新版が必要となる。画面は公開版の選択と参照を行う。
+
+## 取引登録と市場取込
+
+| operationId・要求 | 入力例と確定内容 | 応答・失敗例 |
+|---|---|---|
+| `createTrade` POST `/trades` | `product=DISCOUNT_BOND, side=BUY, book_key=SYN-BOOK-1, issuer_key=SYN-ISSUER, ref_id=R1, cf_ccy=JPY, collateral_ccy=JPY, csa_id=null`。trade_date 2025-04-10、settlement_date 04-14、maturity_date 2026-04-15、effective_from はオフセット付き時刻。`notional="1000000", redemption_amount="1000000", purchase_amount="975000"`、R1の支払規約キーを指定 | 201 `TradeVersion` に `trade_id=T1, trade_version_id=V1, version_state=DRAFT, draft_token`。日付は全て年付きで送る |
+| `updateTradeDraft` PATCH `/trades/{trade_id}/versions/{version_id}`、`previewTrade` POST 同パス末尾 `/preview` | 編集は変更項目と読込時の `draft_token`。プレビューは保存した下書きから検証・契約日程を返す読取操作 | 200。プレビューの `payments[]` は04-14の−975,000 JPYと翌年04-15の+1,000,000 JPY。償還額不足は422と `field=redemption_amount` |
+| `commitTrade`／`discardTrade` POST 同版パス末尾 `/commit`／`/discard` | `{draft_token,reason}`。トークンは版IDと保存済み条件の改訂を識別する。対象・トークン・R1を親行ロック下で検証し、コミット時に契約・イベント・記録時刻・監査を一括確定 | 200、`COMMITTED` 又は `DISCARDED`。入力エラーは422、先行編集・確定済みの変更要求は409。最新の下書きを再読込して差分を表示 |
+| `listTrades` GET `/trades`、`getTradeVersion` GET `/trades/{trade_id}/versions/{version_id}` | 一覧は `book_key, product, cf_ccy, version_state, contract_state, business_at, record_cutoff, sort`。通常は取引ごとの表示版、過去照会は両時点で解決。例 `sort=notional` | 指定版の200には条件、`ref_id, version_state, contract_state, payments, history, job_ids`。登録根拠R1とコミット時刻を表示可能 |
+| `createImport` POST `/imports` | `multipart/form-data` の `file, market_date, build_setting_id`。B1の列・単位規則で読み込む。訂正ファイルはZの1行でも可 | 202 `{import_id:I1,status:QUEUED}`、Locationは詳細。受信不能・ファイル欠落は422。受付済みファイルの行エラーは取込詳細に残る |
+| `getImport` GET `/imports/{import_id}`、`decideQuote` POST `/quotes/{quote_version_id}/decisions` | 詳細はファイル名、市場日、状態、試行番号・終了理由、件数、原行・正規化値・入力QA・判断履歴。採否は `{decision:ADOPT または EXCLUDE,reason,previous_decision_id}`（初回はnull） | 詳細200、判断201 `{quote_version_id,decision_id,decision,reason,decided_at}`。理由なし・不正値の採用は422、別タブが先に判断を更新した場合は409 |
+| `listQuotes` GET `/quotes` | 市場日の `market_date` と `decision=ADOPT` を必須とし、任意の `quote_key`、`observation_cutoff` で絞る。取込を横断し、各クォート版の現行判断が採用の行を返す。締切は観測時刻と同時を含む | 200の共通一覧。各行は `quote_key, quote_version_id, decision_id, raw_value, raw_unit, normalized_value, normalized_unit, observed_at, import_id, row_no`。同じキーの旧版・訂正版は採用中なら両方を表示し、利用者が判断IDを選ぶ |
+
+取引の下書きは作成時に商品種別を指定する。償還額などの未入力の契約条件は省略又はnullで保存できる。PATCHでは省略は変更なし、nullは未入力に戻す指定。作成・更新とも入力済みの値について型・表記を検証する。保存済み版の `previewTrade` と `commitTrade` は同じ必須項目・契約検証を行い、償還額が空ならどちらも422（`issues[].field=redemption_amount`）でDRAFTを保持する。プレビューを経ずにコミットした場合もこの検証を行う。
+
+CSVのヘッダーは `quote_id,value,unit,observed_at,source`。UTF-8、カンマ区切り、引用符によるエスケープ、LF／CRLFを受け付ける。行番号はヘッダーを1とした原ファイルのレコード開始行。識別子・情報源は空欄不可。値は有限な十進表記、単位はB1のOISが `%`、Zが `bp`、観測時刻はオフセット必須。原本を取込IDに結び付けて受付時に永続化してから202を返す。取込処理は保存した原本から原行・正常値・行エラー・件数を同じ完了更新で確定する。中断後は同じ取込IDで再開し、取込ID＋原行番号で重複を防ぐ。ファイル形式自体が不正な場合はファイル単位の診断を残す。[合成CSVと単位](acceptance.md#合成入力)
+
+段階1の取込原本は `import_batch` に紐付くバイト列としてDBダンプに含める。取込試行は初回を含め計3回まで。APIの定期回収は取込親行をロックし、RUNNING・現行試行ID・60秒のリースの失効を再確認する。1・2回目は同じ取込IDをQUEUEDに戻し、新試行が原本から読み直す。3回目はFAILED・障害理由 `IMPORT_LEASE_EXPIRED` を確定し、原本と履歴を保持する。原行・正常値・行エラー・件数は現行試行が期限内に完了した単一トランザクションで保存する。失効試行の部分行は0件。採否は取込の終端後に正常行に対して受け付け、後続の再取込は新しい取込IDとする。
+
+I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", normalized_unit="decimal"`。3行目の正常値は `"0.0102522412817563"`。3行目を未知単位で送った別取込では、OISは採用候補、Zは採用不可となる。次はその取込の `issues` 要素の例である。
+
+```json
+{"import_id":"00000000-0000-4000-8000-000000000050","row_no":3,"field":"unit","raw_value":"xyz","code":"UNKNOWN_UNIT","message":"ISSUER-Z-SYN の単位に bp を指定してください"}
+```
+
+## 市場の構築・QA・訂正
+
+各更新はサーバーが返した `expected_revision` 用の値（読込時の `revision`）を送る。市場の内容改訂番号、状態、現行試行・QAのIDを区別する。APIは市場親行ロック下で照合し、対象が変わっていれば409と現在の状態・改訂番号を返す。状態だけが変わる操作でもQA・状態の照合を行う。
+
+| operationId・要求 | 許可状態・要求例 | 成功応答・不成立時 |
+|---|---|---|
+| `createMarket` POST `/markets` | `{market_date,scope,observation_cutoff,fixing_cutoff,build_setting_id:B1,ref_id:R1,decision_ids:[採用OIS,採用Z],reason}`。構築用途の稼働版をサーバーで解決して保存する | 201 `{market_id:M1,state:DRAFT,revision,...}`。同じ業務キーの二重採用・除外版指定・観測締切超過は422。不足構成は下書きで表示 |
+| `listMarkets` GET `/markets`、`getMarket` GET `/markets/{market_id}` | 検索は `market_id,market_date,state,usable,sort`（例 `sort=-locked_at`）。詳細は指定版に固定 | 一覧は200の共通一覧。詳細は200 `MarketDetail` に親市場、入出力版、`components[], quotes[], build_attempts[], qa_runs[], stop, actions[]`、利用ジョブID。入力の `import_id,row_no,decision_id` から原行へ戻れる |
+| `replaceMarketQuotes` PATCH `/markets/{market_id}/quotes` | DRAFT。例 `{expected_revision,replace_decision_ids:[採用QZ2],remove_quote_keys:[],reason}`。対象キーだけを入れ替える | 200、新revision、再構築を要する構成と無効になったQA。OISの依存が同じならD1を保持 |
+| `startBuild` POST `/markets/{market_id}/builds`、`getBuild` GET `/builds/{build_attempt_id}` | DRAFT。`{expected_revision,component_keys:["JPY_DISCOUNT","ISSUER_Z"]}`。この2キーはB1内で割引（JPY,JPY）と発行体の信用調整を識別する。部分構築では対象を選べる | 202 `{build_attempt_id,market_id,state:BUILDING}`。詳細200に試行状態・対象・ノード・依存・B1/R1/構築用Fixingとロジック版・診断。D1だけ成功なら市場はDRAFT、全必須完了でQA_PENDING |
+| `runMarketQa` POST `/markets/{market_id}/qa` | QA_PENDING。`{expected_revision}`。対象構築物と試行を固定して計測し、保存時に再照合 | 201 `{qa_id,market_id,state,passed,checks[]}`。必須QA不合格も実施結果として201・QA_FAILED。各行に `check_no,artifact_id,input_value,model_value,residual,unit,tolerance,severity,passed` |
+| `ackWarning` POST `/markets/{market_id}/qa/{qa_id}/acknowledgements`、`lockMarket` POST `/markets/{market_id}/lock` | QA_PENDING。警告確認は `{expected_revision,check_no,reason}`、ロックは `{expected_revision,qa_id,reason}` | 確認201、ロック200。ロック時に採用集合・必須構成・試行・合格QA・全警告の確認を突合し、ロック時刻と監査を一括保存。未完了・古いQAは409、必須不合格は警告として許容不可 |
+| `returnMarketDraft`／`discardMarket` POST 市場パス末尾 `/return-to-draft`／`/discard` | `{expected_revision,reason}`。BUILD_FAILED・QA_PENDING・QA_FAILEDから差戻し／破棄可、DRAFTからも破棄可 | 200、新状態と残作業。BUILDINGとLOCKEDからの差戻し・破棄は409 |
+| `cloneMarket` POST `/markets/{market_id}/clones`、`stopMarket` POST `/markets/{market_id}/stop` | LOCKED。複製は `{expected_revision,reason}`、利用停止は `{expected_revision,successor_market_id:M2,reason}`（後継は任意） | 複製201に新ID M2・DRAFT・親M1。停止200にM1・LOCKEDと `stop={stopped_at,reason,successor_market_id}`。旧結果を参照可能。ロック済み版への入力変更・再構築・QA再実行は409 |
+
+作成・差替え時は、R1の `scopes` と指定範囲を照合し、新たに選んだ各判断IDが対象市場日・B1のキー／単位・観測締切に適合する現行の採用判断かを検証する。除外済みの候補を送ると422。ロック済み市場の照会では、その市場に保存した判断IDを返す。
+
+**市場詳細の構築物と来歴**　`getMarket` の `MarketDetail.components[]` は指定市場の各構成を `component_key, state, artifact_id` で識別する。未構築なら `artifact_id=null`。採用構築物がある場合は、次の項目を同じ構成に返す。
+
+| 応答項目 | 値の取得元とM1での例 |
+|---|---|
+| `nodes[]`、`annual_spread` | 基準構成D1は `{node_date,df}`（Tで0.990098876056846）。信用構成Z1は連続複利の年率 `annual_spread`（正規化した十進文字列 `"0.0102522412817563"`）と `{node_date,adjusted_df}`（Tで0.98）を返す。各DFは固定した構築物から得た丸め前の数値。[信用調整式](valuation.md#発行体の信用調整と訂正) |
+| `dependencies[]`、`inputs[]` | 直接依存は `{role,parent_artifact_id}`（Z1はBASE→D1、D1は空配列）。直接入力は `{quote_key,quote_version_id,decision_id,import_id,row_no,raw_line}`。採用判断は指定市場の採用集合でキーと版を照合し、原文はその版の取込・行番号から返す。Z1はQZ1・I1/3、D1はQO1・I1/2 |
+| `build_attempt_id, build_logic_id, fixing_set_id, fixing_count` | 各構築物を生成した試行と、その試行の実測ロジック版・構築用Fixing集合（FB0、0件）。M2に流用したD1も元の試行を返す。M2のZ2はQZ2・I2/2と同じD1を指す |
+
+構築開始の確定時から60秒のリースを持つ。ワーカーは固定した入力でDBロックを解放して計算し、完了更新時に市場・revision・現行試行・期限を検証する。途中失敗はBUILD_FAILED、期限切れはAPIの回収で `BUILD_LEASE_EXPIRED` とし、差戻し後に新試行を開始できる。M2のロックにはM2自身のQAを要求する。[市場のトランザクション境界](data_model.md)
+
+## 条件確認・起動の契約
+
+`confirmPv` POST `/contexts/pv` は入力を検証し、整合したDBスナップショットで具体的な版と件数を解決して保存する。確認に成功した時点のHTTPは200。次は4月15日16:00 JSTのC1を作る要求例である。新規の市場指定は `mode=LATEST`＋市場範囲、又は `mode=EXPLICIT`＋市場IDで識別する。
+
+```json
+{
+  "valuation_date":"2025-04-15",
+  "trade_ids":["00000000-0000-4000-8000-000000000010"],
+  "trade_as_of":"2025-04-15T16:00:00+09:00","trade_record_cutoff":"2025-04-15T16:00:00+09:00",
+  "market":{"mode":"LATEST","scope":"JPY_SYN"},"market_cutoff":"2025-04-15T16:00:00+09:00",
+  "fixing_cutoff":"2025-04-15T16:00:00+09:00","ref_as_of":"2025-04-15T16:00:00+09:00",
+  "ref_id":"00000000-0000-4000-8000-000000000001",
+  "pricing_setting_id":"00000000-0000-4000-8000-000000000003",
+  "execution_setting_id":"00000000-0000-4000-8000-000000000004","report_ccy":null
+}
+```
+
+| 処理・operationId | APIが決めること | 返す識別子・例外 |
+|---|---|---|
+| `confirmPv` | 各締切を含めて取引・Fixing・公開参照版・設定を選ぶ。「最新」は市場日≦評価日、最終観測・ロック≦市場情報締切を満たす候補を市場日、最終観測時刻、ロック時刻、UUIDの降順で選ぶ。明示指定は指定IDを使う。両方式ともロック済み・現在利用可能、市場原点と商品規約の適合、担保・必要カーブ、報告通貨、対象1件以上、生存する評価ワーカーの単一版を検証 | `ContextDetail` に `context_id=C1, requested, resolved_at, trade_set_id=TS1, members=[(T1,V1,JPY)], market_id=M1, fixing_set_id=F0, fixing_count=0, ref_id=R1, build_setting_id=B1, pricing_setting_id=P1, execution_setting_id=E1, eval_logic_id=L1, report_ccy=null, warnings[]`。未ロック・不足は422、確認失敗時はC・Jともに0件 |
+| `getContext` GET `/contexts/{context_id}` | 確認時の動的指定、時点と解決済み版をIDで照会 | 200で保存済み `ContextDetail`。停止等の現在の注意事項は操作可否と併記し、履歴表示には元の市場・評価版を使う |
+| `startPv` POST `/jobs/pv` | `{context_id:C1}` と `Idempotency-Key`。既存キーを最初に照合し、新規なら未使用C1、M1の停止有無、L1と実行物・依存ロックの一致を親ロック下で再検証 | 初回202でJ1・QUEUED。M2ができてもM1を使う。M1停止又は稼働版の変化は409・J1相当の拒否ジョブ1件。C1はその依頼に消費される |
+| `replayJob` POST `/jobs/{source_job_id}/replays` | 元J1、空の本文、新しい依頼キー。既存キー照合後、元ジョブ行のロック下で状態を検証する。受付済みの終端4状態（COMPLETED、COMPLETED_WITH_ERRORS、FAILED、CANCELLED）だけが対象。保存済みC1とL1を参照し、M1の停止理由を表示 | 元状態が対象外なら409 `SOURCE_JOB_NOT_REPLAYABLE`、`job_id=null,status=null`、新規ジョブ0件。対象状態で元L1・両ハッシュに一致する生存ワーカーが0台なら409・拒否ジョブID。一致すれば202 `{job_id:J3,source_job_id:J1,context_id:C1,status:QUEUED}`。いずれも市場の構築試行は増えない |
+
+`confirmPv` では `ref_as_of` が必須、`ref_id` は任意。段階1の参照データセット業務IDについて、PUBLISHED、公開時刻≦基準時点、かつ有効期間 `[from,to)` に基準時点を含む版が候補となる（終了未設定は上限なし）。省略時は公開時刻・版番号の降順で先頭を解決し、明示時は指定版がこの候補に入ることを検証する。候補なし・指定不適格は422でC・Jともに作成しない。市場範囲は解決した参照版の `scopes` と照合する。
+
+確認した入力を編集したら再確認する。`getContext` は保存済みの指定・版を読み出し、`members[]` の各要素に `trade_id, trade_version_id, collateral_ccy` を返す。新規起動で既に消費した場合は `submitted_job_id` も返す。J2用の新規確認ではC1から市場情報締切だけを16:30へ進め、他の時点・設定は同じにしてM2を選ぶ。稼働ワーカーが0台又は複数評価版が混在する場合、条件確認は422、確認済み条件の新規起動は409となる。生存通知10秒・TTL 30秒で、停止登録・用途・両ハッシュを検証する。元版を指定する再実行は他版との併存中も一致版を使用できる。[稼働評価版の選択](data_model.md#稼働評価版の選択)
+
+### OpenAPIの要求と応答例
+
+次のOpenAPI抜粋は新規PVの起動を単独で読める形にしたもの。202／200は同じ成功型、409は `job_id` の有無で履歴を開けるかを識別する。再実行も同じ応答型を使う。
+
+```yaml
+openapi: 3.1.0
+info: {title: pyquant PV submission, version: "1"}
+servers: [{url: /api/v1}]
+paths:
+  /jobs/pv:
+    post:
+      operationId: startPv
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [context_id]
+              additionalProperties: false
+              properties: {context_id: {type: string, format: uuid}}
+            example: {context_id: "00000000-0000-4000-8000-000000000030"}
+      responses:
+        "202": {$ref: "#/components/responses/Receipt"}
+        "200": {$ref: "#/components/responses/Receipt"}
+        "409":
+          description: 受付拒否又は依頼の競合
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ApiError"}
+              examples:
+                stopped:
+                  value: {code: MARKET_STOPPED, message: 確認後に市場が利用停止されました, issues: [], job_id: "00000000-0000-4000-8000-000000000049", status: REJECTED}
+                consumed:
+                  value: {code: CONTEXT_CONSUMED, message: この条件は既に起動に使用されています, issues: [], job_id: null, status: null}
+        "404": {$ref: "#/components/responses/Error"}
+        "422": {$ref: "#/components/responses/Error"}
+        "400": {$ref: "#/components/responses/Error"}
+components:
+  responses:
+    Receipt:
+      description: 新規受付又は受付済み要求の再送
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/JobReceipt"}
+          example: {job_id: "00000000-0000-4000-8000-000000000040", context_id: "00000000-0000-4000-8000-000000000030", source_job_id: null, status: QUEUED}
+    Error:
+      description: 失敗理由と関連する実行ID
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ApiError"}
+  schemas:
+    JobReceipt:
+      type: object
+      required: [job_id, context_id, source_job_id, status]
+      properties:
+        job_id: {type: string, format: uuid}
+        context_id: {type: string, format: uuid}
+        source_job_id: {type: [string, "null"], format: uuid}
+        status: {type: string, enum: [RECEIVED, VALIDATING, REJECTED, QUEUED, RUNNING, CANCEL_REQUESTED, CANCELLED, FAILED, COMPLETED_WITH_ERRORS, COMPLETED]}
+    ApiError:
+      type: object
+      required: [code, message, issues, job_id, status]
+      properties:
+        code: {type: string}
+        message: {type: string}
+        issues:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            properties: {code: {type: string}, message: {type: string}, field: {type: string}, row_no: {type: integer}, import_id: {type: string, format: uuid}, raw_value: {type: string}}
+        job_id: {type: [string, "null"], format: uuid}
+        status: {enum: [REJECTED, null]}
+        conflict:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [current_state, current_revision]
+              properties:
+                current_state: {enum: [DRAFT, BUILDING, BUILD_FAILED, QA_PENDING, QA_FAILED, LOCKED, DISCARDED]}
+                current_revision: {type: integer, minimum: 0}
+            - type: object
+              additionalProperties: false
+              required: [current_state, current_draft_token]
+              properties:
+                current_state: {enum: [DRAFT, COMMITTED, SUPERSEDED, DISCARDED]}
+                current_draft_token: {type: [string, "null"]}
+            - {type: "null"}
+      oneOf:
+        - properties: {job_id: {type: string, format: uuid}, status: {const: REJECTED}}
+        - properties: {job_id: {type: "null"}, status: {type: "null"}}
+```
+
+例えば市場の古い改訂番号で入力を差し替えたとき、409応答の `conflict` は `{"current_state":"DRAFT","current_revision":3}`。取引版の先行編集なら `{"current_state":"DRAFT","current_draft_token":"v1-r3"}` を返し、既に確定・破棄した版ではトークンはnull。どちらも `job_id,status` はnull。他のエラーでは `conflict` は省略又はnullとする。
+
+### 競合と再送
+
+| 発生点 | HTTPと永続化 | 利用者の次の操作 |
+|---|---|---|
+| 「最新」で適格市場なし、評価版が照合不能、条件・項目不足 | 確認422。`NO_ELIGIBLE_MARKET`、`NO_EVAL_WORKER`、`AMBIGUOUS_EVAL_LOGIC`、`INVALID_FIELD` 等。作成0件 | 対象欄・締切又は稼働版を確認して再確認 |
+| 新規PVでの市場利用停止、又は新規PV・対象状態からの再実行で評価版が利用不能 | 409 `MARKET_STOPPED`／`EVAL_LOGIC_UNAVAILABLE`。受付キー・C1使用確定（新規時）・`RECEIVED → VALIDATING → REJECTED` を同一トランザクションで記録。試行0件 | 拒否ジョブで理由を確認。新規PVは新しい条件確認へ |
+| 新しい再実行依頼の元がREJECTED又は非終端 | 409 `SOURCE_JOB_NOT_REPLAYABLE`。ワーカー照合前に返し、ジョブ・試行は増分0件 | 元ジョブに理由を表示。受付拒否なら条件確認へ戻る |
+| 同操作・同キー・同要求 | 受理済みは200と現行状態、拒否済みは元の409・ID・理由。追加ジョブ0件 | 元の実行を開く。通信断時は保持した同じ要求を送る |
+| 同キーで異なる正規化要求／新しいキーで使用済みC1を新規起動 | 409 `IDEMPOTENCY_CONFLICT`／`CONTEXT_CONSUMED`。新規実行IDなし、`job_id=null,status=null` | 先行依頼の履歴を確認。別計算なら再確認 |
+| 接続断・タイムアウト・5xxで受付の確定有無が不明 | コミット済みなら同じ要求への再送で既存ジョブを返す。ロールバック済みならキーとC1を消費しておらず、再送を初回として扱う | 同じ依頼キー・同じ本文で再送し、返ったIDを開く |
+
+キーの一意性は（新規PV／再実行の操作種別, キー）。要求の比較にはパスの元ジョブIDを含む全入力を使う。親ロックとDB一意制約の下で、キー登録・コンテキスト消費・ジョブ・受付結果を一括確定する。同時挿入の競合は確定したレコードから再判定する。[起動と再送の判定](overview.md#起動と再送の判定)
+
+## 計算・公開・照会
+
+```mermaid
+sequenceDiagram
+    participant U as ブラウザ
+    participant A as API
+    participant D as PostgreSQL
+    participant W as 評価ワーカー
+    U->>A: confirmPv（時点・指定条件）
+    A->>D: 版を解決しC1と構成員を同時確定
+    A-->>U: 200 C1と固定入力
+    U->>A: startPv（C1・依頼キー）
+    A->>D: キー照合・再検証・J1の受付を確定
+    A-->>U: 202 J1
+    W->>D: 版が一致するJ1を排他取得し試行を確定
+    D-->>W: V1・M1・F0・R1・P1・E1・L1
+    W->>W: 共有市場を準備、取引別にCF・PVを計算
+    W->>D: 現行試行に結果を仮保存
+    W->>D: 親行ロック・期限照合・正式明細と終端状態を一括確定
+    U->>A: getJob と getPvResults（J1）
+    A-->>U: COMPLETED、成功1/1、JPY明細
+```
+
+取得は評価版が一致するQUEUEDの親行を `FOR UPDATE SKIP LOCKED` で選び、試行IDとリースを確定する。市場の読込・数値計算中は親ロックを解放する。M1の派生データをジョブで1回準備し、同じ市場の全取引で共有する。段階2の市場共有キーは（ジョブID, 基準市場版, 変化定義版と項目, バケット, 方向, 参照版, 構築設定版, ロジック版）。各市場を先に準備し、準備失敗はその市場を使う出力単位だけに伝える。両側差分は上下両方が成功して1件となる。[共通設計](../design_plan.md)
+
+更新・公開は親ロックを得た直後のDB時計を使い、RUNNING・現行試行ID一致・公開試行IDなし・リース期限内（等号含む）を全て要求する。生存通知とは別に試行リースを10秒ごとに更新し、60秒を超えた旧試行は回収前も書込み不可。APIは起動時と10秒ごとに失効を回収する。RUNNINGならその試行を `LEASE_EXPIRED` で閉じて現行IDを解除し、初回を含む計3回の上限未満は `RUNNING → QUEUED`、3回目は基盤障害のFAILEDを同時に記録する。待機中は取消可能で、一致ワーカーが取得した時だけ同じジョブに次の試行を作る。取消要求が先ならCANCELLEDで終える。入力・数値失敗は単位ごとの診断に記録する。公開時は現行試行のステージングだけから対象単位の充足を検証する。[終端時の公開規約](data_model.md#試行別の明細と終端時の公開)
+
+| operationId・操作 | 応答と公開範囲 |
+|---|---|
+| `getJob` GET `/jobs/{job_id}` | 200 `JobDetail`。ID・元ジョブ・受付時刻・context_id・状態／処理段階、進捗、対象／成功／失敗件数とカバレッジ（取引単位）、試行と終了理由・監査・actions。`actions[name=replay]` は元状態を先に判定し、対象外は `enabled=false, reason_code=SOURCE_JOB_NOT_REPLAYABLE`。対象状態では照会時点の稼働状況を判定 |
+| `cancelJob` POST `/jobs/{job_id}/cancel` | `{reason}`。QUEUEDは親ロック下で2遷移を記録し200 CANCELLED。RUNNINGは202 CANCEL_REQUESTED、現行試行又は失効回収が新試行を作らずCANCELLEDを確定。新たな取消操作より完了・取消の確定が先なら200で終端状態、取消要求中は202。既存操作IDの再送後も最新状態は `getJob` で読める |
+| `getPvResults` GET `/jobs/{job_id}/pv` | 完了なら200 `PvResults`。全件成功／部分成功では公開試行の正式行、失敗単位は診断、集計は成功分のみ。全件計算失敗は200・`kind=UNIT_ERRORS` で確定診断から `pv=null` とコードを返す。基盤障害・取消・受付拒否は200・`kind=NO_RESULT`、行0・理由付き。実行中は409 `RESULT_PENDING` |
+| `getAttemptDiagnostics` GET `/jobs/{job_id}/attempts/{attempt_id}/diagnostics` | 試行の診断・終了理由・途中値には `official=false` と試行IDを付ける。別ジョブの試行を指定した場合は404 |
+
+J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1、061はZ1を表す合成UUIDである。数値は表示丸め前の値で、結果詳細に必要な版は `getContext → getMarket` でたどれる。
+
+```json
+{
+  "kind":"OFFICIAL","job_id":"00000000-0000-4000-8000-000000000040","context_id":"00000000-0000-4000-8000-000000000030","report_ccy":null,
+  "coverage":{"success":1,"target":1,"failed":0,"unit":"TRADE"},
+  "items":[{"trade_id":"00000000-0000-4000-8000-000000000010","trade_version_id":"00000000-0000-4000-8000-000000000011","result_ccy":"JPY","collateral_ccy":"JPY",
+    "pv":980000.0,"status":"SUCCESS","diagnostic_code":null,"model":"DISCOUNT_BOND_Z",
+    "bond_price":{"settlement_date":"2025-04-15","clean":98.0,"dirty":98.0,"accrued":0.0,"unit":"PER_100"},
+    "cashflows":[{"event_key":"REDEEM","payment_no":1,"payment_date":"2026-04-15",
+      "ccy":"JPY","amount":1000000.0,"discount_artifact_id":"00000000-0000-4000-8000-000000000061","discount_factor":0.98,"discounted_amount":980000.0}]}]
+}
+```
+
+### 共通ジョブ一覧の状態対応
+
+`listRuns` GET `/runs` は `kind, display_state, market_id, trade_id, book_key, valuation_date, requested_date, has_issues` を受け付ける。各行に `kind, run_id, native_status, display_state, requested_at, started_at, ended_at, market_id, counts, count_unit` を持つ。キーは（種別, 元ID）。評価はジョブID、取込は取込ID、構築は構築試行IDでそれぞれの詳細へ進む。
+
+| 種別 | 元状態 → 一覧の共通表示 | 件数と詳細 |
+|---|---|---|
+| EVALUATION | RECEIVED・VALIDATING・QUEUED → 待機、RUNNING → 実行中、CANCEL_REQUESTED → 取消中、CANCELLED → 取消済、REJECTED → 受付拒否、COMPLETED → 完了、COMPLETED_WITH_ERRORS → 一部失敗、FAILED → 失敗 | 取引件数と元の10状態を保持 |
+| IMPORT | QUEUED → 待機、RUNNING → 実行中、SUCCEEDED → 完了、PARTIAL → 一部失敗、FAILED → 失敗 | 単位はCSVデータ行。正常行と行エラーが混在すればPARTIAL、全行失敗・ファイル不正・試行上限到達はFAILED。上限到達は取込単位の障害理由を表示 |
+| BUILD | QUEUED → 待機、RUNNING → 実行中、SUCCEEDED → 完了、FAILED → 失敗（リース失効含む） | 単位は今回選択した構成。選択したD1のみ成功なら一覧は「構築完了」、市場はDRAFT。全必須構成が揃えば市場はQA_PENDING。市場状態・評価のカバレッジとは別欄 |
+
+`display_state` は順に待機 `WAITING`、実行中 `IN_PROGRESS`、取消中 `CANCELLING`、取消済 `CANCELLED`、受付拒否 `REJECTED`、完了 `DONE`、一部失敗 `PARTIAL`、失敗 `FAILED`。ブラウザはこの共通表示と `kind` を使って一覧を描き、操作可否は各詳細の元状態と `actions` から表示する。[画面設計](ui_flow.md)
