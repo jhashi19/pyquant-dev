@@ -1,0 +1,11 @@
+-c requirements.lock
+fastapi
+psycopg[binary,pool]
+python-multipart
+uvicorn
+pytest
+httpx
+pip-tools
+build
+wheel
+setuptools
