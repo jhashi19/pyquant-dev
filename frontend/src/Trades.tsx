@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import {
   api,
   ApiError,
+  codeLabel,
   dateTime,
   Facts,
   VersionLink,
@@ -13,6 +14,8 @@ import {
   Pager,
   query,
   Row,
+  ReasonAction,
+  Select,
   Status,
   useLoad,
 } from "./common";
@@ -43,7 +46,8 @@ export function Trades() {
       <div className="panel">
         <div className="filter">
           <Field
-            label="ブック"
+            label="取引ブック"
+            empty="すべてのブック"
             value={book}
             choices={
               refs?.items.find((r: Row) => r.state === "PUBLISHED")?.rules
@@ -63,17 +67,17 @@ export function Trades() {
               label: "取引ID",
               render: (r) => <a href={tradeUrl(r)}>{r.trade_id}</a>,
             },
-            { key: "book_key", label: "ブック", sort: "book_key" },
+            { key: "book_key", label: "取引ブック", sort: "book_key" },
             {
               key: "notional",
-              label: "名目（JPY）",
+              label: "額面金額（JPY）",
               sort: "notional",
               render: (r) => money(r.notional),
             },
             { key: "maturity_date", label: "償還日", sort: "maturity_date" },
             {
               key: "version_state",
-              label: "版状態",
+              label: "登録状態",
               render: (r) => <Status value={r.version_state} />,
             },
           ]}
@@ -101,26 +105,41 @@ const initial: Row = {
 };
 const labels: Record<string, string> = {
   side: "売買",
-  book_key: "ブック",
+  book_key: "取引ブック",
   issuer_key: "発行体",
-  cf_ccy: "CF通貨",
+  cf_ccy: "受払通貨",
   collateral_ccy: "担保通貨",
-  payment_rule: "支払規約",
+  payment_rule: "支払日の休日調整",
   trade_date: "約定日",
   settlement_date: "受渡日",
   maturity_date: "償還日",
-  effective_from: "発効時刻",
-  notional: "名目",
-  redemption_amount: "償還額",
-  purchase_amount: "購入代金",
+  effective_from: "取引条件の適用開始日時",
+  notional: "額面金額",
+  redemption_amount: "償還金額",
+  purchase_amount: "売買代金",
 };
+const hints: Record<string, string> = {
+  book_key: "この取引を集計する管理単位を選びます。",
+  issuer_key: "債券を発行した組織を選びます。",
+  cf_ccy: "売買代金と償還金を受け払う通貨です。",
+  collateral_ccy: "割引計算に使う担保の通貨です。",
+  trade_date: "売買が成立した日です。",
+  settlement_date: "売買代金を受け渡す契約上の日付です。",
+  maturity_date: "発行体が償還金を支払う契約上の日付です。",
+  effective_from:
+    "日時には時差も入力します。日本時間の例は 2025-04-10T00:00:00+09:00 です。",
+  notional: "債券の券面上の元本を正の金額で入力します。",
+  redemption_amount: "満期に支払われる総額を正の金額で入力します。",
+  purchase_amount:
+    "受渡日の取引代金を正の金額で入力します。受払の向きは売買から決まります。",
+};
+const amountKeys = ["notional", "redemption_amount", "purchase_amount"];
 export function TradeForm() {
   const fresh = location.pathname === "/trades/new",
     path = location.pathname;
   const [t, setT] = useState<Row | null>(null),
     [f, setF] = useState<Row>(initial),
     [err, setErr] = useState(""),
-    [why, setWhy] = useState(""),
     [payments, setPayments] = useState<Row[]>([]),
     [issue, setIssue] = useState(""),
     [latest, setLatest] = useState<Reply<"getTradeVersion"> | null>(null),
@@ -129,7 +148,7 @@ export function TradeForm() {
     useLoad("/reference-sets").data?.items.filter(
       (r: Row) => r.state === "PUBLISHED",
     ) || [];
-  const ref = refs.find((r: Row) => r.ref_id === f.ref_id) || refs[0];
+  const ref = f.ref_id ? refs.find((r: Row) => r.ref_id === f.ref_id) : refs[0];
   function fill(r: Reply<"getTradeVersion">) {
     setT(r);
     setF(
@@ -148,7 +167,7 @@ export function TradeForm() {
         .catch((e) => setErr(e.message));
   }, [path, fresh]);
   const locked = !!t && t.version_state !== "DRAFT";
-  async function act(action: string) {
+  async function act(action: string, reason?: string) {
     setBusy(true);
     setErr("");
     setIssue("");
@@ -177,13 +196,17 @@ export function TradeForm() {
         fill(
           await api(path + "/" + action, "POST", {
             draft_token: t?.draft_token,
-            reason: why,
+            reason,
           }),
         );
+      return true;
     } catch (e) {
       const ex = e as ApiError;
-      setErr(ex.message);
-      setIssue(ex.info?.issues?.[0]?.field || "");
+      const field = ex.info?.issues?.[0]?.field || "";
+      setErr(
+        labels[field] ? ex.message.replace(field, labels[field]) : ex.message,
+      );
+      setIssue(field);
       if (ex.info?.conflict) {
         setPayments([]);
         try {
@@ -192,6 +215,7 @@ export function TradeForm() {
           setErr("取引版の再読込が必要です");
         }
       }
+      return false;
     } finally {
       setBusy(false);
     }
@@ -209,6 +233,23 @@ export function TradeForm() {
     Object.keys(labels)
       .concat("ref_id")
       .some((k) => String(f[k] ?? "") !== String(t[k] ?? ""));
+  const fieldLabel = (k: string) =>
+    amountKeys.includes(k) && f.cf_ccy
+      ? labels[k] + "（" + f.cf_ccy + "）"
+      : labels[k];
+  function savedValue(k: string) {
+    const v = t?.[k];
+    if (v == null) return "—";
+    if (k === "effective_from") return dateTime(v);
+    return ["side", "payment_rule"].includes(k) ? codeLabel(v) : String(v);
+  }
+  if (!fresh && !t)
+    return (
+      <>
+        <h1>割引債の詳細</h1>
+        {err ? <ErrorBox message={err} /> : <p>取引を読み込み中です。</p>}
+      </>
+    );
   return (
     <>
       <header>
@@ -225,44 +266,59 @@ export function TradeForm() {
             <br />版 {t.trade_version_id}
           </p>
         )}
-        <fieldset disabled={locked || busy}>
-          <div className="fields">
-            <label className="field">
-              参照版
-              <select
+        {locked ? (
+          <Facts
+            fields={Object.keys(labels).map((k) => [
+              fieldLabel(k),
+              savedValue(k),
+            ])}
+          />
+        ) : (
+          <fieldset disabled={busy}>
+            <div className="fields">
+              <Select
+                label="契約に使う参照データ版"
+                hint="通貨・休日カレンダー・取引ブックなど、契約に適用する規則の組を選びます。"
+                items={refs}
+                id="ref_id"
+                empty=""
+                display={(r) => r.set_key + " v" + r.version_no}
                 value={ref?.ref_id || ""}
-                onChange={(e) => setF({ ...f, ref_id: e.target.value })}
-              >
-                {refs.map((r: Row) => (
-                  <option key={r.ref_id} value={r.ref_id}>
-                    {r.set_key} v{r.version_no}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {Object.keys(labels).map((k) => (
-              <div key={k}>
-                <Field
-                  label={labels[k]}
-                  choices={choices[k]}
-                  value={String(f[k] ?? "")}
-                  type={k.endsWith("_date") ? "date" : "text"}
-                  onChange={(v) => {
-                    setF({ ...f, [k]: v });
-                    setPayments([]);
-                  }}
-                />
-                {issue === k && <small role="alert">{err}</small>}
-              </div>
-            ))}
-          </div>
-        </fieldset>
+                onChange={(ref_id) => {
+                  setF({ ...f, ref_id });
+                  setPayments([]);
+                }}
+              />
+              {Object.keys(labels).map((k) => (
+                <div key={k}>
+                  <Field
+                    label={fieldLabel(k)}
+                    hint={hints[k]}
+                    choiceLabel={
+                      ["side", "payment_rule"].includes(k)
+                        ? codeLabel
+                        : undefined
+                    }
+                    choices={choices[k]}
+                    value={String(f[k] ?? "")}
+                    type={k.endsWith("_date") ? "date" : "text"}
+                    onChange={(v) => {
+                      setF({ ...f, [k]: v });
+                      setPayments([]);
+                    }}
+                  />
+                  {issue === k && <small role="alert">{err}</small>}
+                </div>
+              ))}
+            </div>
+          </fieldset>
+        )}
         <ErrorBox message={err} />
         {latest && (
           <section className="component">
             <h2>先行変更がある取引版</h2>
             <p>
-              現在の状態 {latest.version_state}
+              現在の状態 {codeLabel(latest.version_state)}
               。入力と保存済みの内容を照合してください。
             </p>
             {Object.keys(labels)
@@ -291,19 +347,23 @@ export function TradeForm() {
             </button>
             {!fresh && (
               <button disabled={busy || changed} onClick={() => act("preview")}>
-                契約日程を確認
+                受払日程を確認
               </button>
             )}
           </div>
         )}
         {payments.length > 0 && (
           <>
-            <h2>契約日程</h2>
+            <h2>受払日程</h2>
             <Grid
               items={payments}
               columns={[
-                { key: "event_key", label: "受払" },
-                { key: "payment_date", label: "計上日" },
+                {
+                  key: "event_key",
+                  label: "受払内容",
+                  render: (r) => codeLabel(r.event_key),
+                },
+                { key: "payment_date", label: "受払日" },
                 {
                   key: "amount",
                   label: "金額",
@@ -314,37 +374,51 @@ export function TradeForm() {
           </>
         )}
         {t && !locked && (
-          <div className="actions">
-            <Field label="理由" value={why} onChange={setWhy} />
-            <button
-              className="primary"
-              disabled={busy || changed || !why || !payments.length}
-              onClick={() => act("commit")}
-            >
-              コミット
-            </button>
-            <button disabled={busy || !why} onClick={() => act("discard")}>
-              下書き破棄
-            </button>
-          </div>
+          <>
+            <ReasonAction
+              label="取引を確定する根拠"
+              hint="受払日程を確認し、照合した資料や内容を取引履歴に残します。"
+              button="取引を確定"
+              primary
+              busy={busy}
+              disabled={changed || !payments.length}
+              onConfirm={(reason) => act("commit", reason)}
+            />
+            <details>
+              <summary>下書きを破棄</summary>
+              <ReasonAction
+                label="取引の下書きを破棄する理由"
+                hint="重複登録など、確定せずに破棄する事情を取引履歴に残します。"
+                button="下書きを破棄する"
+                busy={busy}
+                onConfirm={(reason) => act("discard", reason)}
+              />
+            </details>
+          </>
         )}
         {locked && t && (
           <>
             <Facts
               fields={[
                 [
-                  "登録時の参照版",
-                  <VersionLink kind="reference" id={t.ref_id} />,
+                  "契約に使う参照データ版",
+                  t.ref_id && (
+                    <VersionLink kind="reference" id={t.ref_id}>
+                      {ref?.ref_id === t.ref_id
+                        ? ref.set_key + " v" + ref.version_no
+                        : t.ref_id}
+                    </VersionLink>
+                  ),
                 ],
-                ["コミット時刻", dateTime(t.committed_at)],
-                ["業務状態", t.contract_state],
+                ["確定日時", dateTime(t.committed_at)],
+                ["契約の状態", t.contract_state && codeLabel(t.contract_state)],
               ]}
             />
             <details>
               <summary>履歴・利用ジョブ</summary>
               {t.history.map((h: Row, i: number) => (
                 <p key={i}>
-                  {dateTime(h.recorded_at)}　{h.event}　{h.reason}
+                  {dateTime(h.recorded_at)}　{codeLabel(h.event)}　{h.reason}
                 </p>
               ))}
               {t.job_ids.map((j: string) => (

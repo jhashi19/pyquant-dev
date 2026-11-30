@@ -4,6 +4,7 @@ import {
   api,
   type Reply,
   ApiError,
+  codeLabel,
   dateTime,
   ErrorBox,
   Facts,
@@ -14,6 +15,7 @@ import {
   Pager,
   query,
   Row,
+  ReasonAction,
   RunLink,
   Select,
   Status,
@@ -79,12 +81,27 @@ export function PvForm() {
       settings.data?.items.filter((r: Row) => r.kind === "EXECUTION") || [];
   const pricing = p || prices[0]?.setting_id || "",
     execution = ex || execs[0]?.setting_id || "";
-  const labels: Record<string, string> = {
-    trade_as_of: "取引発効時点",
-    trade_record_cutoff: "取引記録締切",
-    market_cutoff: "市場情報締切",
-    fixing_cutoff: "Fixing締切",
-    ref_as_of: "参照データ基準時点",
+  const cutoffs: Record<string, [string, string]> = {
+    trade_as_of: [
+      "取引条件の基準日時",
+      "この日時に有効だった契約条件を選びます。",
+    ],
+    trade_record_cutoff: [
+      "取引記録締切",
+      "この日時までに登録が確定した取引版を使用します。",
+    ],
+    market_cutoff: [
+      "マーケットデータの情報締切",
+      "最新版の自動選択では、この日時までに観測・ロックされたデータを使用します。",
+    ],
+    fixing_cutoff: [
+      "確定レート（Fixing）の締切",
+      "この日時までに利用可能だった確定レートを使用します。",
+    ],
+    ref_as_of: [
+      "参照データ基準時点",
+      "この日時に利用できた通貨やカレンダーの定義を選びます。",
+    ],
   };
   async function confirm() {
     const input: operations["confirmPv"]["requestBody"]["content"]["application/json"] =
@@ -111,10 +128,16 @@ export function PvForm() {
   return (
     <>
       <header>
-        <h1>PV計算条件</h1>
+        <h1>現在価値（PV）の計算条件</h1>
       </header>
       <section className="panel">
         <h2>対象の取引</h2>
+        {trades.data?.items.length === 0 && (
+          <p>
+            評価できる確定済みの取引がありません。
+            <a href="/trades">取引一覧へ</a>
+          </p>
+        )}
         {trades.data?.items.map((t: Row) => (
           <label className="choice" key={t.trade_id}>
             <input
@@ -135,22 +158,22 @@ export function PvForm() {
         <div className="fields">
           <Field label="評価日" type="date" value={date} onChange={setDate} />
           <label className="field">
-            市場選択
+            マーケットデータの選び方
             <select value={mode} onChange={(e) => setMode(e.target.value)}>
-              <option value="LATEST">最新</option>
-              <option value="EXPLICIT">明示指定</option>
+              <option value="LATEST">締切までの最新の版を使う</option>
+              <option value="EXPLICIT">版を指定する</option>
             </select>
           </label>
           {mode === "LATEST" ? (
             <Field
-              label="市場範囲"
+              label="マーケットデータの対象範囲"
               choices={scopes}
               value={currentScope}
               onChange={setScope}
             />
           ) : (
             <Select
-              label="市場版"
+              label="マーケットデータ版"
               items={markets.data?.items || []}
               id="market_id"
               display={(r) => r.market_id}
@@ -159,7 +182,7 @@ export function PvForm() {
             />
           )}
           <Select
-            label="参照版"
+            label="参照データ版"
             items={
               refs.data?.items.filter((r: Row) => r.state === "PUBLISHED") || []
             }
@@ -170,7 +193,7 @@ export function PvForm() {
               setRid(v);
               setScope("");
             }}
-            empty="基準時点から解決"
+            empty="基準時点に合わせて自動選択"
           />
           <Select
             label="価格計算設定"
@@ -197,10 +220,11 @@ export function PvForm() {
             onChange={setReport}
             empty="未指定（原通貨別）"
           />
-          {Object.entries(labels).map(([k, v]) => (
+          {Object.entries(cutoffs).map(([k, [label, hint]]) => (
             <Field
               key={k}
-              label={v}
+              label={label}
+              hint={hint}
               value={times[k]}
               onChange={(value) => {
                 setTimes({ ...times, [k]: value });
@@ -265,7 +289,7 @@ export function Context({ id }: { id: string }) {
   return (
     <>
       <header>
-        <h1>解決済み条件</h1>
+        <h1>計算に使用する条件の確認</h1>
         <a href={pv}>条件を再入力</a>
       </header>
       <ErrorBox message={error || task.error} />
@@ -273,17 +297,23 @@ export function Context({ id }: { id: string }) {
         <section className="panel">
           <Facts
             fields={[
-              ["コンテキストID", id],
-              ["取引集合", c.trade_set_id],
+              ["計算条件ID", id],
+              ["対象取引の集合ID", c.trade_set_id],
               ["評価日", c.valuation_date],
-              ["市場版", <a href={"/markets/" + c.market_id}>{c.market_id}</a>],
-              ["市場情報締切", dateTime(c.market_cutoff)],
+              [
+                "マーケットデータ版",
+                <a href={"/markets/" + c.market_id}>{c.market_id}</a>,
+              ],
+              ["マーケットデータの情報締切", dateTime(c.market_cutoff)],
               [
                 "Fixing集合",
                 <VersionLink kind="fixing" id={c.fixing_set_id} />,
               ],
               ["Fixing件数", c.fixing_count],
-              ["評価時参照版", <VersionLink kind="reference" id={c.ref_id} />],
+              [
+                "評価時参照データ版",
+                <VersionLink kind="reference" id={c.ref_id} />,
+              ],
               [
                 "価格計算設定",
                 <VersionLink kind="setting" id={c.pricing_setting_id} />,
@@ -368,11 +398,15 @@ export function JobList() {
           <Field
             label="種別"
             choices={["EVALUATION", "BUILD", "IMPORT"]}
+            choiceLabel={codeLabel}
+            empty="すべての種別"
             value={kind}
             onChange={(v) => query("kind", v)}
           />
           <Field
             label="表示状態"
+            choiceLabel={codeLabel}
+            empty="すべての状態"
             choices={[
               "WAITING",
               "IN_PROGRESS",
@@ -397,14 +431,22 @@ export function JobList() {
               label: "実行ID",
               render: (r) => <RunLink row={r} />,
             },
-            { key: "kind", label: "種別" },
-            { key: "native_status", label: "状態" },
+            { key: "kind", label: "種別", render: (r) => codeLabel(r.kind) },
+            {
+              key: "native_status",
+              label: "状態",
+              render: (r) => <Status value={r.native_status} />,
+            },
             {
               key: "requested_at",
               label: "受付時刻",
               render: (r) => dateTime(r.requested_at),
             },
-            { key: "count_unit", label: "件数単位" },
+            {
+              key: "count_unit",
+              label: "件数の単位",
+              render: (r) => codeLabel(r.count_unit),
+            },
             { key: "success_count", label: "成功" },
             { key: "failed_count", label: "失敗" },
             { key: "target_count", label: "対象" },
@@ -424,7 +466,6 @@ export function JobDetail({ id }: { id: string }) {
       lastFetchedAt,
     } = useRecord<Reply<"getJob">>(path, (r) => !final.includes(r.status)),
     task = useTask(),
-    [why, setWhy] = useState(""),
     [dialog, setDialog] = useState("");
   const enabled = (name: string) => j?.actions.find((a) => a.name === name);
   const logic = useLoad<Reply<"getLogicVersion">>(
@@ -450,9 +491,12 @@ export function JobDetail({ id }: { id: string }) {
           <Facts
             fields={[
               ["ジョブID", id],
-              ["市場版", <a href={"/markets/" + j.market_id}>{j.market_id}</a>],
               [
-                "コンテキスト",
+                "マーケットデータ版",
+                <a href={"/markets/" + j.market_id}>{j.market_id}</a>,
+              ],
+              [
+                "使用した計算条件",
                 <a href={contexts + j.context_id}>{j.context_id}</a>,
               ],
               ["評価ロジック", <VersionLink kind="logic" id={j.logic_id} />],
@@ -468,8 +512,8 @@ export function JobDetail({ id }: { id: string }) {
               ],
               ["処理済み", j.progress.completed + " / " + j.progress.target],
               ["失敗件数", j.coverage.failed],
-              ["理由", j.reason],
-              ["市場の停止理由", j.stop_reason],
+              ["計算の終了・受付拒否理由", j.reason],
+              ["マーケットデータの停止理由", j.stop_reason],
               ["受付時刻", dateTime(j.requested_at)],
             ]}
           />
@@ -490,7 +534,7 @@ export function JobDetail({ id }: { id: string }) {
               disabled={!enabled("cancel")?.enabled}
               onClick={() => setDialog("cancel")}
             >
-              取消
+              計算を取り消す
             </button>
             {j.status === "REJECTED" && <a href={pv}>条件を再確認</a>}
           </div>
@@ -505,8 +549,8 @@ export function JobDetail({ id }: { id: string }) {
                 <Facts
                   fields={[
                     ["元ジョブ", id],
-                    ["市場版", j.market_id],
-                    ["市場の停止理由", j.stop_reason ?? "利用可能"],
+                    ["マーケットデータ版", j.market_id],
+                    ["マーケットデータの停止理由", j.stop_reason ?? "利用可能"],
                     ["評価ロジック", j.logic_id],
                     ["実行物 SHA-256", logic.data?.artifact_sha256],
                     ["依存ロック SHA-256", logic.data?.lock_sha256],
@@ -514,32 +558,32 @@ export function JobDetail({ id }: { id: string }) {
                 />
               )}
               {dialog === "cancel" && (
-                <Field label="取消理由" value={why} onChange={setWhy} />
-              )}
-              <button
-                disabled={
-                  task.busy ||
-                  (dialog === "replay" && !logic.data) ||
-                  (dialog === "cancel" && !why.trim())
-                }
-                onClick={() =>
-                  task.run(async () => {
-                    if (dialog === "replay")
-                      await submit(
-                        path + "/replays",
-                        undefined,
-                        "replay-" + id,
-                      );
-                    else {
-                      await api(path + "/cancel", "POST", { reason: why });
+                <ReasonAction
+                  label="計算を取り消す理由"
+                  hint="条件の指定誤りなど、この計算を中止する事情をジョブ履歴に残します。"
+                  button="取消を実行"
+                  busy={task.busy}
+                  onConfirm={(reason) =>
+                    task.run(async () => {
+                      await api(path + "/cancel", "POST", { reason });
                       setDialog("");
                       reload();
-                    }
-                  })
-                }
-              >
-                確定
-              </button>{" "}
+                    })
+                  }
+                />
+              )}
+              {dialog === "replay" && (
+                <button
+                  disabled={task.busy || !logic.data}
+                  onClick={() =>
+                    task.run(() =>
+                      submit(path + "/replays", undefined, "replay-" + id),
+                    )
+                  }
+                >
+                  この条件で再実行
+                </button>
+              )}{" "}
               <button onClick={() => setDialog("")}>閉じる</button>
             </div>
           )}
@@ -580,7 +624,7 @@ export function JobDetail({ id }: { id: string }) {
             <summary>状態履歴</summary>
             {j.history.map((h: Row, i: number) => (
               <p key={i}>
-                {dateTime(h.recorded_at)}　{h.event}　{h.reason}
+                {dateTime(h.recorded_at)}　{codeLabel(h.event)}　{h.reason}
               </p>
             ))}
           </details>
@@ -608,13 +652,13 @@ export function Results({ id }: { id: string }) {
             <Facts
               fields={[
                 ["実行ID", id],
-                ["結果区分", r.kind],
+                ["結果区分", codeLabel(r.kind)],
                 [
                   "成功 / 対象",
                   r.coverage.success + " / " + r.coverage.target + " 取引",
                 ],
                 ["報告通貨", r.report_ccy || "未指定（原通貨別）"],
-                ["理由", r.reason],
+                ["計算の終了理由", r.reason],
               ]}
             />
           </section>
@@ -651,8 +695,8 @@ export function Results({ id }: { id: string }) {
               {u.bond_price && (
                 <Facts
                   fields={[
-                    ["Clean", Number(u.clean).toFixed(6)],
-                    ["Dirty", Number(u.dirty).toFixed(6)],
+                    ["経過利息を除く価格（Clean）", Number(u.clean).toFixed(6)],
+                    ["経過利息を含む価格（Dirty）", Number(u.dirty).toFixed(6)],
                     ["経過利息", Number(u.accrued).toFixed(6)],
                     ["額面単位", 100],
                     ["価格表示用受渡日", u.settlement_date],
@@ -665,7 +709,11 @@ export function Results({ id }: { id: string }) {
               <Grid
                 items={u.cashflows}
                 columns={[
-                  { key: "event_key", label: "受払" },
+                  {
+                    key: "event_key",
+                    label: "受払内容",
+                    render: (c) => codeLabel(c.event_key),
+                  },
                   { key: "payment_date", label: "計上日" },
                   {
                     key: "amount",

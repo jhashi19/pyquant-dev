@@ -7,9 +7,9 @@
 ```mermaid
 flowchart LR
     TL["取引一覧"] --> TF["割引債の登録・確認"] --> TV["取引版詳細"]
-    I["市場取込・履歴"] --> Q["原行・入力QA・採否"]
+    I["CSV取込・取込履歴"] --> Q["原行・入力QA・採否"]
     Q --> M["下書き市場"] --> B["構築履歴"] --> QA["構築QA・ロック"]
-    QA --> ML["市場一覧・市場詳細"]
+    QA --> ML["マーケットデータ一覧・詳細"]
     TV --> P["PV条件"]
     ML --> P
     P --> C["解決済み条件の確認"] --> J["評価ジョブ詳細"]
@@ -24,14 +24,14 @@ flowchart LR
     J -->|同一条件で再実行| J3["新ジョブ詳細"]
 ```
 
-PC向けのReact・TypeScript画面とし、Tailwind CSSで固定メニュー、一覧、詳細パネルを構成する。段階1の入口は取引管理・市場管理・計算とジョブ・PV結果・参照データと設定。結果一覧の入口は完了した評価ジョブの一覧に進み、ジョブからPVを開く。各詳細のURLにIDを持たせる。下表のコロン付き部分はルートパラメータである。
+PC向けのReact・TypeScript画面とし、Tailwind CSSで固定メニュー、一覧、詳細パネルを構成する。段階1の入口は取引管理・マーケットデータ・計算とジョブ・PV結果・参照データと設定。結果一覧の入口は完了した評価ジョブの一覧に進み、ジョブからPVを開く。各詳細のURLにIDを持たせる。下表のコロン付き部分はルートパラメータである。
 
 | ブラウザの経路 | 主な操作と遷移先 | APIのoperationId |
 |---|---|---|
 | `/trades`、`/trades/new` | 一覧を検索、新規登録。下書き保存後は版ID付きURLへ移る | `listTrades`、`listRefSets`、`getRefSet`、`createTrade` |
 | `/trades/:tradeId/versions/:versionId` | 下書き編集・日程プレビュー・コミット・破棄。確定後は同じURLに契約日程・参照版・履歴・利用ジョブを表示し「この取引を評価」へ進む | `getTradeVersion`、`updateTradeDraft`、`previewTrade`、`commitTrade`、`discardTrade` |
 | `/markets/imports`、`/markets/imports/:importId` | CSVを送信、取込履歴から原行・採否へ。採用版の選択を下書きへ渡す。クォートからのリンクは該当する行番号を開く | `createImport`、`listRuns`（IMPORT）、`getImport`、`decideQuote` |
-| `/markets`、`/markets/new`、`/markets/:marketId` | 一覧・下書き作成・詳細。下書きの新規作成と入力差替えで市場日・クォートキーから取込横断の採用版を選ぶ。詳細は「入力」「構築」「QA」「履歴・利用」のタブ | `listMarkets`、`listSettings`、`listRefSets`、`getRefSet`、`listQuotes`、`createMarket`、`getMarket`、`replaceMarketQuotes`、市場操作表の各操作 |
+| `/markets`、`/markets/new`、`/markets/:marketId` | 一覧・下書き作成・詳細。下書きの新規作成と入力差替えで市場日・クォートキーから取込横断の採用版を選ぶ。詳細は「入力」「構築」「品質確認（QA）」「履歴・利用」のタブ | `listMarkets`、`listSettings`、`listRefSets`、`getRefSet`、`listQuotes`、`createMarket`、`getMarket`、`replaceMarketQuotes`、市場操作表の各操作 |
 | `/markets/:marketId/builds/:attemptId` | 構築の状態・試行ログを表示。終了後に元の市場のQA又は残作業へ進む | `getBuild`、`getMarket` |
 | `/calculations/pv`、`/calculations/pv/contexts/:contextId` | 条件入力→解決済み条件の確認→起動。入力を変更する時は元の入力欄へ戻る | `listSettings`、`listRefSets`、`getRefSet`、`listMarkets`、`confirmPv`、`getContext`、`startPv` |
 | `/jobs`、`/jobs/:jobId`、`/jobs/:jobId/pv` | 一覧から種別に対応する詳細へ。評価ジョブでは条件・進捗・試行・結果を表示。取消と同一条件再実行を確認ダイアログから行う | `listRuns`、`getJob`、`getAttemptDiagnostics`、`cancelJob`、`replayJob`、`getPvResults` |
@@ -41,19 +41,21 @@ PC向けのReact・TypeScript画面とし、Tailwind CSSで固定メニュー、
 ## 取引と一覧
 
 ```text
-取引一覧   [新しい割引債]   ブック [すべて ▾]   順序 [名目 ↑]   [表示列]
-取引ID（固定）  取引版  ブック       名目        通貨  版状態      業務状態
-T1              V1      SYN-BOOK-1  1,000,000   JPY   COMMITTED   ACTIVE
+取引一覧   [割引債を登録]   取引ブック [すべてのブック ▾]   [表示列]
+取引ID（固定）  取引ブック    額面金額（JPY）↑   償還日       登録状態
+T1              SYN-BOOK-1   1,000,000.00       2026-04-15   確定済み
 
-割引債の登録   ブック [SYN-BOOK-1]   売買 [買い]   登録時の参照データ [R1]
-発行体 [合成発行体]   CF通貨 [JPY]   担保通貨 [JPY]   CSA [未指定]
-額面 [1000000] JPY   償還額 [1000000] JPY   購入代金 [975000] JPY
+割引債の登録   取引ブック [SYN-BOOK-1]   売買 [買い]   契約に使う参照データ版 [R1]
+発行体 [SYN-ISSUER]   受払通貨 [JPY]   担保通貨 [JPY]
+額面金額（JPY）[1000000]   償還金額（JPY）[1000000]   売買代金（JPY）[975000]
 約定日 [2025-04-10]   受渡日 [2025-04-14]   償還日 [2026-04-15]
-発効時点 [2025-04-10 … Asia/Tokyo]   支払規約 [R1の規約]
-[下書き保存]   [契約日程を確認]   [コミット]
+取引条件の適用開始日時 [2025-04-10 … +09:00]   支払日の休日調整 [翌営業日（月をまたぐ場合は前営業日）]
+[下書き保存]   [受払日程を確認]   取引を確定する根拠（必須） [          ]   [取引を確定]
 ```
 
-金額は桁区切りや符号を付ける前の十進文字列で送り、売買方向を選ぶ。償還額が空でも下書きは保存できる。「契約日程を確認」で必須検証を行い、422は該当欄の直下に理由を出して下書きを保持する。入力後のプレビューで購入代金「支払 −975,000 JPY」と償還「受取 +1,000,000 JPY」を分ける。コミット確認にT1・V1、規約、発効時点、理由、契約日程を表示し、応答後は再読込してもV1を開く。先行編集による409は `conflict.current_state,current_draft_token` を受けて版を再取得し、手元の入力との差を確認してからプレビューを取り直す。
+金額は桁区切りや符号を付ける前の十進文字列で送り、売買方向を選ぶ。償還額が空でも下書きは保存できる。「受払日程を確認」で必須検証を行い、422は該当欄の直下に理由を出して下書きを保持する。入力後のプレビューで購入代金「支払 −975,000 JPY」と償還「受取 +1,000,000 JPY」を分ける。コミット確認にT1・V1、規約、発効時点、理由、契約日程を表示し、応答後は再読込してもV1を開く。先行編集による409は `conflict.current_state,current_draft_token` を受けて版を再取得し、手元の入力との差を確認してからプレビューを取り直す。
+
+確定済み・破棄済みの詳細は保存した取引版の契約条件を読み取り専用で表示する。参照データへのリンクは契約が保持する版IDを使う。下書きでのみ選択欄・日付入力を表示する。確定の根拠と下書きの破棄理由はそれぞれ専用の欄から記録する。
 
 ### 共通テーブルの選定
 
@@ -74,13 +76,13 @@ T1              V1      SYN-BOOK-1  1,000,000   JPY   COMMITTED   ACTIVE
 行  クォートID    原表記                正規化値（小数）       観測時点       判断
 2   JPY-OIS-SYN   1.000000 %            0.01                   15:00 JST      採用
 3   ISSUER-Z-SYN  102.522412817563 bp   0.0102522412817563     15:00 JST      採用
-対象 [行3]   判断 [採用 / 除外]   理由 [          ]   [判断を保存]
+行3を採用・除外する理由（必須） [          ]   [採用] [除外]
 
 市場 M1    QA待ち    構築設定 B1    参照版 R1    構築ロジック [版詳細]
 構成                  入力          構築物    再評価残差 / 許容値（bp）    必須QA
 割引（JPY, JPY）       QO1           D1        実測値 / 0.000001            合格
 発行体Z（JPY, JPY）    QZ1、D1       Z1        実測値 / 0.000001            合格
-[入力] [構築] [QA] [履歴・利用]     [下書きに戻す]   [ロックを確認]
+[入力] [構築] [品質確認（QA）] [履歴・利用]     [下書きに戻す]   [評価用にロック]
 ```
 
 | 操作 | 画面で確認する入力・根拠 | APIと次の画面 |

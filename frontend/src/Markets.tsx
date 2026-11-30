@@ -3,6 +3,7 @@ import {
   api,
   type Reply,
   ApiError,
+  codeLabel,
   dateTime,
   ErrorBox,
   Facts,
@@ -12,6 +13,7 @@ import {
   Pager,
   query,
   Row,
+  ReasonAction,
   RunLink,
   Select,
   Status,
@@ -50,11 +52,11 @@ export function MarketList() {
   return (
     <>
       <header>
-        <h1>市場一覧</h1>
+        <h1>マーケットデータ一覧</h1>
         <div className="actions">
-          <a href={imports}>市場CSV取込・履歴</a>
+          <a href={imports}>CSV取込・取込履歴</a>
           <a className="primary" href={base + "/new"}>
-            市場を新規作成
+            マーケットデータを新規作成
           </a>
         </div>
       </header>
@@ -66,7 +68,11 @@ export function MarketList() {
             query("market_id", search);
           }}
         >
-          <Field label="市場ID" value={search} onChange={setSearch} />
+          <Field
+            label="マーケットデータID"
+            value={search}
+            onChange={setSearch}
+          />
           <button>検索</button>
           {id && <a href={base}>条件を解除</a>}
         </form>
@@ -77,13 +83,17 @@ export function MarketList() {
           columns={[
             {
               key: "market_id",
-              label: "市場ID",
+              label: "マーケットデータID",
               render: (r) => (
                 <a href={base + "/" + r.market_id}>{r.market_id}</a>
               ),
             },
-            { key: "scope", label: "市場範囲", sort: "scope" },
-            { key: "market_date", label: "市場日", sort: "market_date" },
+            {
+              key: "scope",
+              label: "マーケットデータの対象範囲",
+              sort: "scope",
+            },
+            { key: "market_date", label: "データ基準日", sort: "market_date" },
             {
               key: "observation_cutoff",
               label: "観測締切",
@@ -99,9 +109,7 @@ export function MarketList() {
               key: "state",
               label: "状態",
               render: (r) => (
-                <Status
-                  value={r.stopped_at ? r.state + " · 利用停止" : r.state}
-                />
+                <Status value={r.state} stopped={!!r.stopped_at} />
               ),
             },
           ]}
@@ -134,12 +142,17 @@ export function ImportList() {
   return (
     <>
       <header>
-        <h1>市場CSV取込</h1>
-        <a href={base}>市場一覧</a>
+        <h1>マーケットデータのCSV取込</h1>
+        <a href={base}>マーケットデータ一覧</a>
       </header>
       <section className="panel">
         <div className="fields">
-          <Field label="市場日" value={date} onChange={setDate} type="date" />
+          <Field
+            label="データ基準日"
+            value={date}
+            onChange={setDate}
+            type="date"
+          />
           <Select
             label="構築設定"
             items={versions.data?.items || []}
@@ -153,6 +166,8 @@ export function ImportList() {
             <input
               type="file"
               accept=".csv,text/csv"
+              className={file ? "file-selected" : undefined}
+              title={file ? "クリックして別のCSVファイルを選択" : undefined}
               onChange={(e) => setFile(e.target.files?.[0] || null)}
             />
           </label>
@@ -177,7 +192,11 @@ export function ImportList() {
               label: "取込ID",
               render: (r) => <RunLink row={r} />,
             },
-            { key: "status", label: "状態" },
+            {
+              key: "status",
+              label: "状態",
+              render: (r) => codeLabel(r.status),
+            },
             { key: "target_count", label: "対象行数" },
           ]}
         />
@@ -193,7 +212,7 @@ function ImportRow({ r, reload }: { r: Row; reload: () => void }) {
   async function decide(decision: string) {
     await api("/quotes/" + r.quote_version_id + "/decisions", "POST", {
       decision,
-      reason: why,
+      reason: why.trim(),
       previous_decision_id: last?.decision_id || null,
     });
     setWhy("");
@@ -224,9 +243,11 @@ function ImportRow({ r, reload }: { r: Row; reload: () => void }) {
               ["クォート版", r.quote_version_id],
             ]}
           />
-          <div className="actions">
+          <div className="actions reason-action">
             <Field
-              label={"行" + r.row_no + "の判断理由"}
+              label={"行" + r.row_no + "を採用・除外する理由（必須）"}
+              hint="値や単位の照合結果など、この行を評価の入力候補に含めるかを判断した根拠を記録します。"
+              required
               value={why}
               onChange={setWhy}
             />
@@ -242,7 +263,7 @@ function ImportRow({ r, reload }: { r: Row; reload: () => void }) {
           </div>
           {r.decisions.map((d: Row) => (
             <p key={d.decision_id}>
-              {d.decision} · {d.reason} · {d.decision_id}
+              {codeLabel(d.decision)} · {d.reason} · {d.decision_id}
             </p>
           ))}
         </>
@@ -260,7 +281,7 @@ export function ImportDetail({ id }: { id: string }) {
           <a href={imports}>取込履歴</a>
           <h1>取込詳細</h1>
         </div>
-        <a href={base + "/new"}>市場を新規作成</a>
+        <a href={base + "/new"}>マーケットデータを新規作成</a>
       </header>
       <ErrorBox message={error} />
       {data && (
@@ -271,7 +292,7 @@ export function ImportDetail({ id }: { id: string }) {
               fields={[
                 ["取込ID", id],
                 ["ファイル", data.filename],
-                ["市場日", data.market_date],
+                ["データ基準日", data.market_date],
                 ["成功 / 対象", data.success_count + " / " + data.target_count],
                 ["失敗理由", data.reason],
               ]}
@@ -306,7 +327,7 @@ function QuoteChoices({
   const { data, error } = useLoad("/quotes?" + p);
   return (
     <>
-      <h2>採用済みクォート</h2>
+      <h2>使用する相場データを選択</h2>
       <ErrorBox message={error} />
       {data?.items.map((q: Row) => (
         <div className="choice" key={q.decision_id}>
@@ -339,8 +360,8 @@ function QuoteChoices({
       ))}
       {data && !data.total && (
         <p>
-          この市場日・観測締切で採用済みのクォートはありません。
-          <a href={imports}>取込・採否へ</a>
+          この基準日・観測締切で採用済みの相場データはありません。
+          <a href={imports}>CSV取込・取込履歴へ</a>
         </p>
       )}
     </>
@@ -355,7 +376,6 @@ export function NewMarket() {
     [date, setDate] = useState(localDate);
   const [obs, setObs] = useState(inputTime),
     [fix, setFix] = useState(inputTime),
-    [why, setWhy] = useState(""),
     [selected, setSelected] = useState<string[]>([]);
   const refList =
       refs.data?.items.filter((r: Row) => r.state === "PUBLISHED") || [],
@@ -366,7 +386,7 @@ export function NewMarket() {
   const scopes = ref?.rules.scopes.map((r: Row) => r.scope) || [],
     currentScope = scopes.includes(scope) ? scope : scopes[0] || "";
   const task = useTask();
-  async function create() {
+  async function create(reason: string) {
     const r = await api(base, "POST", {
       market_date: date,
       scope: currentScope,
@@ -375,20 +395,21 @@ export function NewMarket() {
       build_setting_id: build.setting_id,
       ref_id: ref.ref_id,
       decision_ids: selected,
-      reason: why,
+      reason,
     });
     location.href = base + "/" + r.market_id;
   }
   return (
     <>
       <header>
-        <h1>市場の新規作成</h1>
-        <a href={imports}>市場CSV取込・履歴</a>
+        <h1>マーケットデータの新規作成</h1>
+        <a href={imports}>CSV取込・取込履歴</a>
       </header>
       <section className="panel">
         <div className="fields">
           <Select
-            label="参照版"
+            label="参照データ版"
+            hint="通貨・カレンダー・対象範囲の定義を選びます。"
             items={refList}
             id="ref_id"
             display={refName}
@@ -396,7 +417,7 @@ export function NewMarket() {
             onChange={setRid}
           />
           <Field
-            label="市場範囲"
+            label="マーケットデータの対象範囲"
             choices={scopes}
             value={currentScope}
             onChange={setScope}
@@ -410,7 +431,7 @@ export function NewMarket() {
             onChange={setSid}
           />
           <Field
-            label="市場日"
+            label="データ基準日"
             type="date"
             value={date}
             onChange={(v) => {
@@ -420,13 +441,19 @@ export function NewMarket() {
           />
           <Field
             label="観測締切"
+            hint="この日時までに観測した相場を使用します。"
             value={obs}
             onChange={(v) => {
               setObs(v);
               setSelected([]);
             }}
           />
-          <Field label="構築Fixing締切" value={fix} onChange={setFix} />
+          <Field
+            label="確定レート（Fixing）の締切"
+            hint="カーブ構築に使用できる確定レートの情報締切です。"
+            value={fix}
+            onChange={setFix}
+          />
         </div>
         <QuoteChoices
           date={date}
@@ -434,16 +461,15 @@ export function NewMarket() {
           selected={selected}
           setSelected={setSelected}
         />
-        <div className="actions">
-          <Field label="作成理由" value={why} onChange={setWhy} />
-          <button
-            className="primary"
-            disabled={!why.trim() || !build || task.busy}
-            onClick={() => task.run(create)}
-          >
-            下書きを作成
-          </button>
-        </div>
+        <ReasonAction
+          label="マーケットデータの作成目的"
+          hint="どの日の評価や検証に使うデータかを作成履歴に残します。"
+          button="下書きを作成"
+          primary
+          busy={task.busy}
+          disabled={!build}
+          onConfirm={(reason) => task.run(() => create(reason))}
+        />
         <ErrorBox message={task.error || refs.error || settings.error} />
       </section>
     </>
@@ -459,7 +485,8 @@ export function ComponentTable({ m }: { m: Reply<"getMarket"> }) {
           className="component"
           id={"artifact-" + a.artifact_id}
         >
-          <strong>{a.component_key}</strong>　<Status value={a.state} />
+          <strong>{codeLabel(a.component_key)}</strong>　
+          <Status value={a.state} />
           {a.state === "BUILT" ? (
             <>
               <Facts
@@ -501,7 +528,7 @@ export function ComponentTable({ m }: { m: Reply<"getMarket"> }) {
                   ...(a.parent_artifact_id
                     ? [
                         [
-                          "BASE",
+                          "基準割引カーブ",
                           <a href={"#artifact-" + a.parent_artifact_id}>
                             {a.parent_artifact_id}
                           </a>,
@@ -538,7 +565,6 @@ export function MarketDetail({ id }: { id: string }) {
         ? "構築"
         : "入力",
     ),
-    [why, setWhy] = useState(""),
     [succ, setSucc] = useState("");
   const [selected, setSelected] = useState<string[]>([]),
     [removed, setRemoved] = useState<string[]>([]),
@@ -557,8 +583,8 @@ export function MarketDetail({ id }: { id: string }) {
       if (current) {
         reload();
         throw new Error(
-          "市場の現行状態 " +
-            current.current_state +
+          "マーケットデータの現行状態 " +
+            codeLabel(current.current_state) +
             "、改訂 " +
             current.current_revision +
             "。差替候補を保持しました。最新の入力を確認してください。",
@@ -583,11 +609,10 @@ export function MarketDetail({ id }: { id: string }) {
     route: string,
     payload: Row,
     disabled = false,
-    method = "POST",
   ) => (
     <button
       disabled={task.busy || !enabled(name) || disabled}
-      onClick={() => task.run(() => act(route, payload, method))}
+      onClick={() => task.run(() => act(route, payload))}
     >
       {label}
     </button>
@@ -596,22 +621,25 @@ export function MarketDetail({ id }: { id: string }) {
     <>
       <header>
         <div>
-          <a href={base}>市場一覧</a>
-          <h1>市場詳細</h1>
+          <a href={base}>マーケットデータ一覧</a>
+          <h1>マーケットデータの詳細</h1>
         </div>
-        <a href={imports}>市場CSV取込・履歴</a>
+        <a href={imports}>CSV取込・取込履歴</a>
       </header>
       <ErrorBox message={error || task.error} />
       {m && (
         <>
           <section className="panel">
-            <Status value={m.stopped_at ? m.state + " · 利用停止" : m.state} />
+            <Status value={m.state} stopped={!!m.stopped_at} />
             <Facts
               fields={[
-                ["市場ID", id],
-                ["市場日・範囲", m.market_date + " · " + m.scope],
+                ["マーケットデータID", id],
+                ["データ基準日・対象範囲", m.market_date + " · " + m.scope],
                 ["改訂", m.revision],
-                ["参照版", <VersionLink kind="reference" id={m.ref_id} />],
+                [
+                  "参照データ版",
+                  <VersionLink kind="reference" id={m.ref_id} />,
+                ],
                 [
                   "構築設定",
                   <VersionLink kind="setting" id={m.build_setting_id} />,
@@ -619,7 +647,7 @@ export function MarketDetail({ id }: { id: string }) {
                 ["ロック時刻", dateTime(m.locked_at)],
                 ["停止理由", m.stop_reason],
                 [
-                  "後継市場",
+                  "後継マーケットデータ",
                   m.successor_market_id && (
                     <a href={base + "/" + m.successor_market_id}>
                       {m.successor_market_id}
@@ -635,7 +663,7 @@ export function MarketDetail({ id }: { id: string }) {
                   aria-pressed={s === tab}
                   onClick={() => setTab(s)}
                 >
-                  {s}
+                  {s === "QA" ? "品質確認（QA）" : s}
                 </button>
               ))}
             </div>
@@ -643,7 +671,7 @@ export function MarketDetail({ id }: { id: string }) {
           <section className="panel">
             {tab === "入力" && (
               <>
-                <h2>選択済み入力</h2>
+                <h2>使用中の相場データ</h2>
                 <Grid
                   items={m.quotes}
                   columns={[
@@ -684,18 +712,27 @@ export function MarketDetail({ id }: { id: string }) {
                     ))}
                   </>
                 )}
-                <Field label="操作理由" value={why} onChange={setWhy} />
-                {button(
-                  "入力を差し替える",
-                  "replaceMarketQuotes",
-                  "quotes",
-                  {
-                    reason: why,
-                    replace_decision_ids: selected,
-                    remove_quote_keys: removed,
-                  },
-                  !why || !(selected.length + removed.length),
-                  "PATCH",
+                {enabled("replaceMarketQuotes") && (
+                  <ReasonAction
+                    label="相場データを変更する理由"
+                    hint="誤値の訂正など、どの入力をなぜ差し替え・削除するかを履歴に残します。"
+                    button="入力を差し替える"
+                    busy={task.busy}
+                    disabled={!(selected.length + removed.length)}
+                    onConfirm={(reason) =>
+                      task.run(() =>
+                        act(
+                          "quotes",
+                          {
+                            reason,
+                            replace_decision_ids: selected,
+                            remove_quote_keys: removed,
+                          },
+                          "PATCH",
+                        ),
+                      )
+                    }
+                  />
                 )}
               </>
             )}
@@ -704,22 +741,23 @@ export function MarketDetail({ id }: { id: string }) {
                 <h2>構築物</h2>
                 <ComponentTable m={m} />
                 <div className="actions">
-                  {ids.map((k) => (
-                    <label key={k}>
-                      <input
-                        type="checkbox"
-                        checked={keys.includes(k)}
-                        onChange={(e) =>
-                          setKeys(
-                            e.target.checked
-                              ? [...keys, k]
-                              : keys.filter((x) => x !== k),
-                          )
-                        }
-                      />
-                      {k}
-                    </label>
-                  ))}
+                  {enabled("startBuild") &&
+                    ids.map((k) => (
+                      <label key={k}>
+                        <input
+                          type="checkbox"
+                          checked={keys.includes(k)}
+                          onChange={(e) =>
+                            setKeys(
+                              e.target.checked
+                                ? [...keys, k]
+                                : keys.filter((x) => x !== k),
+                            )
+                          }
+                        />
+                        {codeLabel(k)}
+                      </label>
+                    ))}
                   {button(
                     "構築を開始",
                     "startBuild",
@@ -734,15 +772,15 @@ export function MarketDetail({ id }: { id: string }) {
                     <a href={path + "/builds/" + b.build_attempt_id}>
                       {b.build_attempt_id}
                     </a>
-                    　{b.status}　{b.reason}
+                    　{codeLabel(b.status)}　{b.reason}
                   </p>
                 ))}
               </>
             )}
             {tab === "QA" && (
               <>
-                <h2>構築QA</h2>
-                {button("QAを実行", "runMarketQa", "qa", {})}
+                <h2>構築結果の品質確認</h2>
+                {button("品質チェックを実行", "runMarketQa", "qa", {})}
                 {m.qa_runs.map((q: Row) => (
                   <div key={q.qa_id}>
                     <h3>{q.qa_id}</h3>
@@ -750,25 +788,32 @@ export function MarketDetail({ id }: { id: string }) {
                       items={q.checks}
                       columns={[
                         { key: "check_no", label: "項目" },
-                        { key: "input_value", label: "市場値（bp）" },
+                        { key: "input_value", label: "入力値（bp）" },
                         { key: "model_value", label: "再評価値（bp）" },
                         { key: "residual", label: "残差（bp）" },
                         { key: "tolerance", label: "閾値（bp）" },
-                        { key: "passed", label: "合格" },
+                        {
+                          key: "passed",
+                          label: "判定",
+                          render: (r) => (r.passed ? "合格" : "不合格"),
+                        },
                       ]}
                     />
                   </div>
                 ))}
-                <div className="actions">
-                  <Field label="操作理由" value={why} onChange={setWhy} />
-                  {button(
-                    "市場をロック",
-                    "lockMarket",
-                    "lock",
-                    { qa_id: m.qa_id, reason: why },
-                    !why,
-                  )}
-                </div>
+                {enabled("lockMarket") ? (
+                  <ReasonAction
+                    label="評価用にロックする根拠"
+                    hint="評価に使ってよいと判断した品質チェックの結果を履歴に残します。"
+                    button="評価用にロック"
+                    busy={task.busy}
+                    onConfirm={(reason) =>
+                      task.run(() => act("lock", { qa_id: m.qa_id, reason }))
+                    }
+                  />
+                ) : (
+                  <button disabled>評価用にロック</button>
+                )}
               </>
             )}
             {tab === "履歴・利用" && (
@@ -776,7 +821,7 @@ export function MarketDetail({ id }: { id: string }) {
                 <h2>履歴</h2>
                 {m.history.map((h: Row, i: number) => (
                   <p key={i}>
-                    {dateTime(h.recorded_at)}　{h.event}　{h.reason}
+                    {dateTime(h.recorded_at)}　{codeLabel(h.event)}　{h.reason}
                   </p>
                 ))}
                 <h2>利用ジョブ</h2>
@@ -785,49 +830,70 @@ export function MarketDetail({ id }: { id: string }) {
                     <a href={"/jobs/" + j}>{j}</a>
                   </p>
                 ))}
-                <div className="fields">
-                  <Field label="操作理由" value={why} onChange={setWhy} />
-                  <Field
-                    label="後継市場ID（任意）"
-                    value={succ}
-                    onChange={setSucc}
+                {enabled("cloneMarket") && (
+                  <ReasonAction
+                    label="訂正版を作成する理由"
+                    hint="どの入力や条件を訂正するために複製するかを、新しい版の履歴に残します。"
+                    button="訂正用に複製"
+                    busy={task.busy}
+                    onConfirm={(reason) =>
+                      task.run(() => act("clones", { reason }))
+                    }
                   />
-                </div>
-                <div className="actions">
-                  {button(
-                    "訂正用に複製",
-                    "cloneMarket",
-                    "clones",
-                    { reason: why },
-                    !why,
-                  )}
-                  {button(
-                    "利用停止",
-                    "stopMarket",
-                    "stop",
-                    { reason: why, successor_market_id: succ || null },
-                    !why,
-                  )}
-                  {button(
-                    "下書きに戻す",
-                    "returnMarketDraft",
-                    "return-to-draft",
-                    { reason: why },
-                    !why,
-                  )}
-                  {button(
-                    "下書き破棄",
-                    "discardMarket",
-                    "discard",
-                    { reason: why },
-                    !why,
-                  )}
-                </div>
+                )}
+                {enabled("stopMarket") && (
+                  <section>
+                    <Field
+                      label="後継マーケットデータID（任意）"
+                      hint="代わりに使うロック済みの版があれば、そのIDを指定します。"
+                      value={succ}
+                      onChange={setSucc}
+                    />
+                    <ReasonAction
+                      label="利用を停止する理由"
+                      hint="この版を今後の評価から外す理由を、過去の評価結果からも確認できるようにします。"
+                      button="利用を停止"
+                      busy={task.busy}
+                      onConfirm={(reason) =>
+                        task.run(() =>
+                          act("stop", {
+                            reason,
+                            successor_market_id: succ || null,
+                          }),
+                        )
+                      }
+                    />
+                  </section>
+                )}
+                {enabled("returnMarketDraft") && (
+                  <ReasonAction
+                    label="下書きに戻す理由"
+                    hint="再構築の前に見直す入力や品質チェックの項目を履歴に残します。"
+                    button="下書きに戻す"
+                    busy={task.busy}
+                    onConfirm={(reason) =>
+                      task.run(() => act("return-to-draft", { reason }))
+                    }
+                  />
+                )}
+                {enabled("discardMarket") && (
+                  <ReasonAction
+                    label="マーケットデータの下書きを破棄する理由"
+                    hint="この版の作業を取りやめる事情を履歴に残します。"
+                    button="下書きを破棄する"
+                    busy={task.busy}
+                    onConfirm={(reason) =>
+                      task.run(() => act("discard", { reason }))
+                    }
+                  />
+                )}
               </>
             )}
           </section>
           {m.state === "LOCKED" && !m.stopped_at && (
-            <a href={"/calculations/pv?market_id=" + id}>この市場で評価</a>
+            <a href={"/calculations/pv?market_id=" + id}>
+              このマーケットデータで評価
+            </a>
           )}
         </>
       )}
@@ -840,7 +906,7 @@ export function BuildDetail({ mid, id }: { mid: string; id: string }) {
     <>
       <header>
         <h1>構築試行</h1>
-        <a href={base + "/" + mid + "#build"}>市場詳細へ</a>
+        <a href={base + "/" + mid + "#build"}>マーケットデータの詳細へ</a>
       </header>
       <ErrorBox message={error} />
       {b && (
@@ -850,10 +916,10 @@ export function BuildDetail({ mid, id }: { mid: string; id: string }) {
             fields={[
               ["試行ID", id],
               [
-                "構築市場",
+                "構築対象のマーケットデータ",
                 <a href={base + "/" + b.market_id}>{b.market_id}</a>,
               ],
-              ["構成", b.component_keys.join(", ")],
+              ["構築対象", b.component_keys.map(codeLabel).join("、")],
               [
                 "構築ロジック",
                 <VersionLink kind="logic" id={b.build_logic_id} />,
@@ -862,7 +928,7 @@ export function BuildDetail({ mid, id }: { mid: string; id: string }) {
                 "Fixing集合",
                 <VersionLink kind="fixing" id={b.fixing_set_id} />,
               ],
-              ["理由", b.reason],
+              ["構築の終了理由", b.reason],
             ]}
           />
           <h2>この試行の入力</h2>

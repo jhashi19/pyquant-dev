@@ -1,7 +1,7 @@
-import React, { useState } from "react";
+import React from "react";
 import { createRoot } from "react-dom/client";
 import { Trades, TradeForm } from "./Trades";
-import { Grid, Row, useLoad, ErrorBox } from "./common";
+import { dateTime, Facts, Grid, Status, useLoad, ErrorBox } from "./common";
 import {
   MarketList,
   NewMarket,
@@ -46,7 +46,26 @@ function Settings({ refSet }: { refSet: boolean }) {
       <ErrorBox message={error} />
       <div className="panel">
         {path[2] ? (
-          <pre>{JSON.stringify(data, null, 2)}</pre>
+          data && (
+            <>
+              <Facts
+                fields={[
+                  [
+                    refSet ? "参照データ名" : "設定名",
+                    refSet ? data.set_key : data.setting_key,
+                  ],
+                  ["版番号", data.version_no],
+                  ["状態", <Status value={data.state} />],
+                  ["この版の作成理由", data.reason],
+                  ["公開日時", dateTime(data.published_at)],
+                ]}
+              />
+              <details>
+                <summary>定義と識別情報の詳細</summary>
+                <pre>{JSON.stringify(data, null, 2)}</pre>
+              </details>
+            </>
+          )
         ) : (
           <Grid
             items={data?.items || []}
@@ -66,9 +85,16 @@ function Settings({ refSet }: { refSet: boolean }) {
                   </a>
                 ),
               },
-              { key: refSet ? "set_key" : "setting_key", label: "キー" },
+              {
+                key: refSet ? "set_key" : "setting_key",
+                label: refSet ? "参照データ名" : "設定名",
+              },
               { key: "version_no", label: "版番号" },
-              { key: "state", label: "状態" },
+              {
+                key: "state",
+                label: "状態",
+                render: (r) => <Status value={r.state} />,
+              },
             ]}
           />
         )}
@@ -91,9 +117,9 @@ function App() {
     parts = path.split("/");
   const links = [
     ["/trades", "取引"],
-    ["/markets", "市場"],
-    ["/calculations/pv", "PV計算"],
-    ["/jobs", "ジョブ"],
+    ["/markets", "マーケットデータ"],
+    ["/calculations/pv", "現在価値（PV）計算"],
+    ["/jobs", "ジョブ履歴"],
     ["/jobs?kind=EVALUATION&display_state=DONE", "PV結果一覧"],
     ["/references", "参照データ"],
     ["/settings", "設定"],

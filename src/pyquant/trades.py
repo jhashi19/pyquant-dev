@@ -116,7 +116,9 @@ def contract(c, t):
             raise Problem("INVALID_FIELD", f"{key} を入力してください", field=key)
     r = get_ref(c, t["ref_id"])
     if r["state"] != "PUBLISHED":
-        raise Problem("INVALID_REFERENCE", "公開済みの参照版が必要です", field="ref_id")
+        raise Problem(
+            "INVALID_REFERENCE", "公開済みの参照データ版が必要です", field="ref_id"
+        )
     for field, group in (
         ("book_key", "books"),
         ("issuer_key", "issuers"),
@@ -125,7 +127,7 @@ def contract(c, t):
         ("collateral_ccy", "currencies"),
     ):
         if t[field] not in r[group]:
-            raise Problem("UNKNOWN_KEY", "参照版に存在しません", field=field)
+            raise Problem("UNKNOWN_KEY", "参照データ版に存在しません", field=field)
     for key in ("notional", "redemption_amount", "purchase_amount"):
         if t[key] <= 0:
             raise Problem("INVALID_AMOUNT", "正の金額を入力してください", field=key)

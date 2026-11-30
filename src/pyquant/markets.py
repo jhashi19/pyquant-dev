@@ -77,7 +77,7 @@ def guard(c, id, revision, states):
     if m["revision"] != revision or m["state"] not in states:
         raise Problem(
             "MARKET_CONFLICT",
-            "市場の状態または改訂番号が変わりました",
+            "マーケットデータの状態または改訂番号が変わりました",
             409,
             conflict={"current_state": m["state"], "current_revision": m["revision"]},
         )
@@ -228,7 +228,8 @@ def choose(c, m, ids):
             or q["quote_key"] in chosen
         ):
             raise Problem(
-                "INELIGIBLE_QUOTE", "採用判断・市場日・締切・キー重複を確認してください"
+                "INELIGIBLE_QUOTE",
+                "採用判断・データ基準日・締切・キー重複を確認してください",
             )
         chosen[q["quote_key"]] = q
     return chosen
@@ -259,7 +260,8 @@ def create_market(request: Request, body: NewMarket):
             or b["ref_id"] != body.ref_id
         ):
             raise Problem(
-                "INVALID_SCOPE", "参照版・構築設定・市場範囲を確認してください"
+                "INVALID_SCOPE",
+                "参照データ版・構築設定・マーケットデータの対象範囲を確認してください",
             )
         logic = unique_logic(c, "BUILD")
         fixing = one(
@@ -301,7 +303,7 @@ def list_markets(
 ):
     field = sort.removeprefix("-")
     if field not in ("market_id", "market_date", "locked_at", "scope", "state"):
-        raise Problem("INVALID_SORT", "市場の並び順が不正です")
+        raise Problem("INVALID_SORT", "マーケットデータの並び順が不正です")
     order = sql.SQL("{} {} NULLS LAST,market_id").format(
         sql.Identifier(field), sql.SQL("DESC" if sort.startswith("-") else "ASC")
     )
@@ -615,7 +617,7 @@ def stop(request: Request, market_id: UUID, body: Stop):
             ):
                 raise Problem(
                     "INVALID_SUCCESSOR",
-                    "利用可能な同一範囲の後継市場を指定してください",
+                    "利用可能な同一範囲の後継マーケットデータを指定してください",
                 )
         c.execute(
             "UPDATE market SET stopped_at=%s,stop_reason=%s,successor_market_id=%s WHERE market_id=%s",

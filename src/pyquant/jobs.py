@@ -100,7 +100,8 @@ def confirm(request: Request, body: PvInput):
             selected.mode == "EXPLICIT" and not selected.market_id
         ):
             raise Problem(
-                "INVALID_MARKET_SELECTION", "市場の範囲または明示版を指定してください"
+                "INVALID_MARKET_SELECTION",
+                "マーケットデータの範囲または明示版を指定してください",
             )
         if selected.mode == "EXPLICIT":
             m = c.execute(
@@ -126,7 +127,7 @@ def confirm(request: Request, body: PvInput):
         if not m:
             raise Problem(
                 "NO_ELIGIBLE_MARKET",
-                "条件に合うロック済み市場がありません",
+                "条件に合うロック済みマーケットデータがありません",
                 field="market",
             )
         ref = c.execute(
@@ -137,7 +138,7 @@ def confirm(request: Request, body: PvInput):
         if not ref or {"scope": m["scope"]} not in ref["rules"]["scopes"]:
             raise Problem(
                 "INVALID_REFERENCE",
-                "基準時点の公開参照版を確認してください",
+                "基準時点の公開参照データ版を確認してください",
                 field="ref_id",
             )
         for sid, kind in [
@@ -244,7 +245,7 @@ def receipt(c, id, code):
                 "SELECT stop_reason FROM context JOIN market USING(market_id) WHERE context_id=%s",
                 (r["context_id"],),
             )
-            message = "市場の利用停止: " + stopped["stop_reason"]
+            message = "マーケットデータの利用停止: " + stopped["stop_reason"]
         exc = Problem(r["reason"], message, 409, job_id=str(id))
         exc.body["status"] = "REJECTED"
         return JSONResponse(exc.body, 409)

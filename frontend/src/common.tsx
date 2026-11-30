@@ -8,7 +8,7 @@ export type Reply<
 }
   ? T
   : never;
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useId } from "react";
 export type Row = Record<string, any>;
 export class ApiError extends Error {
   constructor(public info: Partial<Reply<"startPv", 409>>) {
@@ -103,8 +103,76 @@ export const money = (n: number | string | null | undefined) =>
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       });
-export function Status({ value }: { value: string }) {
-  return <span className="status">{value}</span>;
+const codeLabels: Record<string, string> = {
+  BUY: "買い",
+  SELL: "売り",
+  MODIFIED_FOLLOWING: "翌営業日（月をまたぐ場合は前営業日）",
+  BUY_SETTLE: "売買代金の受渡",
+  REDEEM: "償還",
+  ACTIVE: "有効",
+  DRAFT: "下書き",
+  COMMITTED: "確定済み",
+  SUPERSEDED: "新版に更新済み",
+  DISCARDED: "破棄済み",
+  UPDATED: "下書き更新",
+  ADOPT: "採用済み",
+  EXCLUDE: "除外済み",
+  BUILDING: "構築中",
+  BUILT: "構築済み",
+  MISSING: "未構築",
+  QA_PENDING: "品質確認待ち",
+  QA_FAILED: "品質確認不合格",
+  BUILD_FAILED: "構築失敗",
+  LOCKED: "ロック済み",
+  CLONED: "訂正用に複製",
+  STOPPED: "利用停止",
+  QUOTES_REPLACED: "入力データ差し替え",
+  JPY_DISCOUNT: "円の基準割引カーブ",
+  ISSUER_Z: "発行体の信用スプレッド",
+  RECEIVED: "受付済み",
+  VALIDATING: "検証中",
+  QUEUED: "実行待ち",
+  RUNNING: "実行中",
+  CANCEL_REQUESTED: "取消要求済み",
+  CANCELLED: "取消済み",
+  REJECTED: "受付拒否",
+  COMPLETED: "完了",
+  SUCCEEDED: "成功",
+  COMPLETED_WITH_ERRORS: "一部失敗",
+  SUCCESS: "成功",
+  FAILED: "失敗",
+  WAITING: "待機中",
+  IN_PROGRESS: "実行中",
+  CANCELLING: "取消処理中",
+  DONE: "完了",
+  PARTIAL: "一部失敗",
+  EVALUATION: "取引評価",
+  BUILD: "カーブ構築",
+  IMPORT: "CSV取込",
+  TRADE: "取引",
+  ROW: "CSV行",
+  COMPONENT: "構築対象",
+  PUBLISHED: "公開済み",
+  VALIDATED: "検証済み",
+  DEPRECATED: "利用終了",
+  OFFICIAL: "確定結果",
+  UNIT_ERRORS: "全取引で計算失敗",
+  NO_RESULT: "結果なし",
+};
+export const codeLabel = (value: string) => codeLabels[value] ?? value;
+export function Status({
+  value,
+  stopped = false,
+}: {
+  value: string;
+  stopped?: boolean;
+}) {
+  return (
+    <span className="status" title={value}>
+      {codeLabel(value)}
+      {stopped && " · 利用停止"}
+    </span>
+  );
 }
 export function ErrorBox({ message }: { message: string }) {
   return message ? (
@@ -216,35 +284,95 @@ export function Field({
   onChange,
   type = "text",
   choices,
+  choiceLabel = (v) => v,
+  hint,
+  required,
+  empty = "選択してください",
 }: {
   label: string;
   value: string;
   onChange: (v: string) => void;
   type?: string;
   choices?: string[];
+  choiceLabel?: (v: string) => string;
+  hint?: string;
+  required?: boolean;
+  empty?: string;
 }) {
+  const hintId = useId();
   return (
     <label className="field">
       {label}
+      {hint && (
+        <small className="hint" id={hintId}>
+          {hint}
+        </small>
+      )}
       {choices ? (
         <select
           aria-label={label}
+          aria-describedby={hint ? hintId : undefined}
+          required={required}
           value={value}
           onChange={(e) => onChange(e.target.value)}
         >
-          <option value="">選択</option>
+          <option value="">{empty}</option>
           {choices.map((x) => (
-            <option key={x}>{x}</option>
+            <option key={x} value={x}>
+              {choiceLabel(x)}
+            </option>
           ))}
         </select>
       ) : (
         <input
+          aria-label={label}
+          aria-describedby={hint ? hintId : undefined}
+          required={required}
           type={type}
           value={value}
           onChange={(e) => onChange(e.target.value)}
         />
       )}
     </label>
+  );
+}
+export function ReasonAction({
+  label,
+  hint,
+  button,
+  busy,
+  disabled,
+  primary,
+  onConfirm,
+}: {
+  label: string;
+  hint: string;
+  button: string;
+  busy: boolean;
+  disabled?: boolean;
+  primary?: boolean;
+  onConfirm: (reason: string) => Promise<boolean>;
+}) {
+  const [reason, setReason] = useState("");
+  return (
+    <div className="actions reason-action">
+      <Field
+        label={label + "（必須）"}
+        hint={hint}
+        required
+        value={reason}
+        onChange={setReason}
+      />
+      <button
+        className={primary ? "primary" : undefined}
+        disabled={busy || disabled || !reason.trim()}
+        onClick={async () => {
+          if (await onConfirm(reason.trim())) setReason("");
+        }}
+      >
+        {button}
+      </button>
+    </div>
   );
 }
 export function query(name: string, value: string) {
@@ -281,6 +409,7 @@ export function Select({
   value,
   onChange,
   empty = "選択",
+  hint,
 }: {
   label: string;
   items: Row[];
@@ -289,16 +418,24 @@ export function Select({
   value: string;
   onChange: (v: string) => void;
   empty?: string;
+  hint?: string;
 }) {
+  const hintId = useId();
   return (
     <label className="field">
       {label}
+      {hint && (
+        <small className="hint" id={hintId}>
+          {hint}
+        </small>
+      )}
       <select
         aria-label={label}
+        aria-describedby={hint ? hintId : undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
-        <option value="">{empty}</option>
+        {empty && <option value="">{empty}</option>}
         {items.map((r) => (
           <option key={r[id]} value={r[id]}>
             {display(r)}
@@ -317,9 +454,11 @@ export function useTask() {
     setError("");
     try {
       await fn();
+      return true;
     } catch (e) {
       const ex = e as ApiError;
       setError([ex.message, ex.info?.code].filter(Boolean).join(" · "));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -360,14 +499,22 @@ export const dateTime = (s?: string | null) =>
       }) + " JST"
     : "—";
 export const localDate = "2025-04-15";
-export function VersionLink({ kind, id }: { kind: string; id: string }) {
+export function VersionLink({
+  kind,
+  id,
+  children,
+}: {
+  kind: string;
+  id: string;
+  children?: React.ReactNode;
+}) {
   const routes: Record<string, string> = {
     reference: "references",
     setting: "settings",
     logic: "logic-versions",
     fixing: "fixing-sets",
   };
-  return <a href={"/" + routes[kind] + "/" + id}>{id}</a>;
+  return <a href={"/" + routes[kind] + "/" + id}>{children ?? id}</a>;
 }
 export function RunLink({ row }: { row: Row }) {
   const dest =

@@ -119,6 +119,42 @@ button:hover:enabled {
   gap: 4px;
   font-weight: 550;
 }
+.field .hint {
+  color: #476258;
+  font-size: 12px;
+  font-weight: 400;
+}
+.fields > div {
+  display: flex;
+  flex-direction: column;
+}
+.fields > div > .field {
+  flex: 1;
+}
+.fields .field > input,
+.fields .field > select {
+  margin-top: auto;
+}
+input[type="file"] {
+  cursor: pointer;
+}
+input.file-selected::file-selector-button {
+  display: none;
+}
+.reason-action,
+.filter {
+  align-items: flex-end;
+}
+.reason-action .field {
+  flex: 0 1 32rem;
+  min-width: 0;
+}
+.reason-action input,
+.reason-action button {
+  font-size: 14px;
+  line-height: 20px;
+  min-height: 36px;
+}
 input:not([type="checkbox"]),
 select,
 textarea {
