@@ -90,7 +90,6 @@ class Workflow:
                 observation_cutoff=at("15:00"),
                 fixing_cutoff=at("15:00"),
                 decision_ids=decisions,
-                reason="受入",
             ),
             201,
         )

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from psycopg import sql
 from pydantic import AwareDatetime, BaseModel, Field
 
-from .contracts import MarketDetail
+from .contracts import MarketDetail, RequiredReason
 from .db import (
     Problem,
     action,
@@ -17,6 +17,7 @@ from .db import (
     now,
     one,
     query_page,
+    require_reason,
     rows,
     session,
     write,
@@ -40,7 +41,7 @@ class NewMarket(BaseModel):
     build_setting_id: UUID
     ref_id: UUID
     decision_ids: list[UUID]
-    reason: str = Field(min_length=1)
+    reason: str = Field(default_factory=str)
 
 
 class Revision(BaseModel):
@@ -48,7 +49,7 @@ class Revision(BaseModel):
 
 
 class Change(Revision):
-    reason: str = Field(min_length=1)
+    reason: RequiredReason
 
 
 class Replacement(Change):
@@ -60,8 +61,9 @@ class BuildInput(Revision):
     component_keys: list[Literal["JPY_DISCOUNT", "ISSUER_Z"]] = Field(min_length=1)
 
 
-class Lock(Change):
+class Lock(Revision):
     qa_id: UUID
+    reason: str = Field(default_factory=str)
 
 
 class Stop(Change):
@@ -103,6 +105,12 @@ def artifacts(c, id):
             (id,),
         )
     }
+
+
+def qa_check_accepted(check):
+    return check["passed"] or (
+        check["severity"] == "WARNING" and bool((check["ack_reason"] or "").strip())
+    )
 
 
 def detail(c, id):
@@ -165,7 +173,13 @@ def detail(c, id):
         "replaceMarketQuotes": m["state"] == "DRAFT",
         "startBuild": m["state"] == "DRAFT",
         "runMarketQa": m["state"] == "QA_PENDING",
-        "lockMarket": m["state"] == "QA_PENDING" and bool(m["qa_id"]),
+        "lockMarket": m["state"] == "QA_PENDING"
+        and any(
+            q["qa_id"] == m["qa_id"]
+            and q["checks"]
+            and all(map(qa_check_accepted, q["checks"]))
+            for q in qa
+        ),
         "cloneMarket": m["state"] == "LOCKED",
         "stopMarket": m["state"] == "LOCKED" and not m["stopped_at"],
         "returnMarketDraft": m["state"] in ("QA_PENDING", "BUILD_FAILED", "QA_FAILED"),
@@ -285,7 +299,7 @@ def create_market(request: Request, body: NewMarket):
             ),
         )
         put_quotes(c, m["market_id"], choose(c, m, body.decision_ids))
-        audit(c, m["market_id"], "DRAFT", body.reason)
+        audit(c, m["market_id"], "DRAFT", body.reason.strip())
         return detail(c, m["market_id"])
 
     return write(request, body, 201, create)
@@ -330,6 +344,7 @@ def get_market(market_id: UUID):
 )
 def replace(request: Request, market_id: UUID, body: Replacement):
     def save(c):
+        why = require_reason(body.reason)
         m = guard(c, market_id, body.expected_revision, ["DRAFT"])
         chosen = choose(c, m, body.replace_decision_ids)
         if set(body.remove_quote_keys) & chosen.keys():
@@ -356,7 +371,7 @@ def replace(request: Request, market_id: UUID, body: Replacement):
             "UPDATE market SET revision=revision+1,qa_id=NULL WHERE market_id=%s",
             (market_id,),
         )
-        audit(c, market_id, "QUOTES_REPLACED", body.reason)
+        audit(c, market_id, "QUOTES_REPLACED", why)
         return detail(c, market_id)
 
     return write(request, body, 200, save)
@@ -494,13 +509,14 @@ def qa(request: Request, market_id: UUID, body: Revision):
 )
 def ack(request: Request, market_id: UUID, qa_id: UUID, body: Ack):
     def save(c):
+        why = require_reason(body.reason)
         m = guard(c, market_id, body.expected_revision, ["QA_PENDING"])
         if m["qa_id"] != qa_id:
             raise Problem("STALE_QA", "QAが更新されています", 409)
         return one(
             c,
             "UPDATE qa_check SET ack_reason=%s WHERE qa_id=%s AND check_no=%s AND severity='WARNING' RETURNING *",
-            (body.reason, qa_id, body.check_no),
+            (why, qa_id, body.check_no),
         )
 
     return write(request, body, 201, save)
@@ -516,23 +532,21 @@ def lock(request: Request, market_id: UUID, body: Lock):
             m["qa_id"] != body.qa_id
             or len(current) != 2
             or {q["artifact_id"] for q in checks} != current
-            or any(
-                not q["passed"] and (q["severity"] == "REQUIRED" or not q["ack_reason"])
-                for q in checks
-            )
+            or not all(map(qa_check_accepted, checks))
         ):
             raise Problem("QA_INCOMPLETE", "現行の構築物でQAを完了してください", 409)
         c.execute(
             "UPDATE market SET state='LOCKED',locked_at=%s WHERE market_id=%s",
             (now(), market_id),
         )
-        audit(c, market_id, "LOCKED", body.reason)
+        audit(c, market_id, "LOCKED", body.reason.strip())
         return detail(c, market_id)
 
     return write(request, body, 200, save)
 
 
 def change_state(c, id, body, target):
+    why = require_reason(body.reason)
     states = ["QA_PENDING", "QA_FAILED", "BUILD_FAILED"]
     if target == "DISCARDED":
         states.append("DRAFT")
@@ -541,7 +555,7 @@ def change_state(c, id, body, target):
         "UPDATE market SET state=%s,qa_id=NULL,revision=revision+1 WHERE market_id=%s",
         (target, id),
     )
-    audit(c, id, target, body.reason)
+    audit(c, id, target, why)
     return detail(c, id)
 
 
@@ -573,6 +587,7 @@ def discard(request: Request, market_id: UUID, body: Change):
 )
 def clone(request: Request, market_id: UUID, body: Change):
     def save(c):
+        why = require_reason(body.reason)
         m = guard(c, market_id, body.expected_revision, ["LOCKED"])
         logic = unique_logic(c, "BUILD")
         id = one(
@@ -591,7 +606,7 @@ def clone(request: Request, market_id: UUID, body: Change):
                 "INSERT INTO market_component SELECT %s,component_key,artifact_id FROM market_component WHERE market_id=%s",
                 (id, market_id),
             )
-        audit(c, id, "CLONED", body.reason)
+        audit(c, id, "CLONED", why)
         return detail(c, id)
 
     return write(request, body, 201, save)
@@ -603,6 +618,7 @@ def stop(request: Request, market_id: UUID, body: Stop):
         m = guard(c, market_id, body.expected_revision, ["LOCKED"])
         if m["stopped_at"]:
             raise Problem("MARKET_STOPPED", "利用停止済みです", 409)
+        why = require_reason(body.reason)
         if body.successor_market_id:
             succ = one(
                 c,
@@ -621,9 +637,9 @@ def stop(request: Request, market_id: UUID, body: Stop):
                 )
         c.execute(
             "UPDATE market SET stopped_at=%s,stop_reason=%s,successor_market_id=%s WHERE market_id=%s",
-            (now(), body.reason, body.successor_market_id, market_id),
+            (now(), why, body.successor_market_id, market_id),
         )
-        audit(c, market_id, "STOPPED", body.reason)
+        audit(c, market_id, "STOPPED", why)
         return detail(c, market_id)
 
     return write(request, body, 200, save)

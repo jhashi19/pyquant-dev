@@ -843,6 +843,19 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** Commit */
+        Commit: {
+            /**
+             * Draft Token
+             * Format: uuid
+             */
+            draft_token: string;
+            /**
+             * Reason
+             * @description 初回確定時は任意。変更版の確定時は必須。
+             */
+            reason?: string;
+        };
         /** Conflict */
         Conflict: {
             /** Current State */
@@ -963,8 +976,8 @@ export interface components {
             /** Adjusted Df */
             adjusted_df: number;
         };
-        /** Decision */
-        Decision: {
+        /** Discard */
+        Discard: {
             /**
              * Draft Token
              * Format: uuid
@@ -1134,13 +1147,13 @@ export interface components {
         Lock: {
             /** Expected Revision */
             expected_revision: number;
-            /** Reason */
-            reason: string;
             /**
              * Qa Id
              * Format: uuid
              */
             qa_id: string;
+            /** Reason */
+            reason?: string;
         };
         /** LogicVersion */
         LogicVersion: {
@@ -1283,7 +1296,7 @@ export interface components {
             /** Decision Ids */
             decision_ids: string[];
             /** Reason */
-            reason: string;
+            reason?: string;
         };
         /** NewTrade */
         NewTrade: {
@@ -1457,8 +1470,11 @@ export interface components {
              * @enum {string}
              */
             decision: "ADOPT" | "EXCLUDE";
-            /** Reason */
-            reason: string;
+            /**
+             * Reason
+             * @description 初回採用時は任意。除外・既存判断の更新時は必須。
+             */
+            reason?: string;
             /** Previous Decision Id */
             previous_decision_id?: string | null;
         };
@@ -2241,7 +2257,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Decision"];
+                "application/json": components["schemas"]["Commit"];
             };
         };
         responses: {
@@ -2277,7 +2293,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Decision"];
+                "application/json": components["schemas"]["Discard"];
             };
         };
         responses: {

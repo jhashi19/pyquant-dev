@@ -9,7 +9,18 @@ from uuid import UUID
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from pydantic import AwareDatetime, BaseModel, Field
 
-from .db import Problem, audit, encoded, now, one, page, rows, session, write
+from .db import (
+    Problem,
+    audit,
+    encoded,
+    now,
+    one,
+    page,
+    require_reason,
+    rows,
+    session,
+    write,
+)
 from .reference import setting
 
 router = APIRouter()
@@ -98,7 +109,10 @@ def parse_csv(original, units):
 
 class QuoteDecision(BaseModel):
     decision: Literal["ADOPT", "EXCLUDE"]
-    reason: str = Field(min_length=1)
+    reason: str = Field(
+        default_factory=str,
+        description="初回採用時は任意。除外・既存判断の更新時は必須。",
+    )
     previous_decision_id: UUID | None = None
 
 
@@ -193,10 +207,15 @@ def decide(request: Request, quote_version_id: UUID, body: QuoteDecision):
         ).fetchone()
         if (latest and latest["decision_id"]) != body.previous_decision_id:
             raise Problem("DECISION_CONFLICT", "先行する判断を確認してください", 409)
+        why = (
+            body.reason.strip()
+            if latest is None and body.decision == "ADOPT"
+            else require_reason(body.reason)
+        )
         return one(
             c,
             "INSERT INTO quote_decision(quote_version_id,decision,reason,decided_at) VALUES (%s,%s,%s,%s) RETURNING *",
-            (quote_version_id, body.decision, body.reason, now()),
+            (quote_version_id, body.decision, why, now()),
         )
 
     return write(request, body, 201, save)

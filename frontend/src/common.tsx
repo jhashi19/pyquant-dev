@@ -103,6 +103,16 @@ export const money = (n: number | string | null | undefined) =>
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       });
+// Contract amounts arrive as decimal strings. Preserve every supplied digit.
+export function contractAmount(value: string) {
+  const parts = /^(-?\d+)(?:\.(\d+))?$/.exec(value);
+  if (!parts) return value;
+  return (
+    BigInt(parts[1]).toLocaleString("ja-JP") +
+    "." +
+    (parts[2] ?? "").padEnd(2, "0")
+  );
+}
 const codeLabels: Record<string, string> = {
   BUY: "買い",
   SELL: "売り",
@@ -159,7 +169,48 @@ const codeLabels: Record<string, string> = {
   UNIT_ERRORS: "全取引で計算失敗",
   NO_RESULT: "結果なし",
 };
-export const codeLabel = (value: string) => codeLabels[value] ?? value;
+export const codeLabel = (value: string) =>
+  Object.hasOwn(codeLabels, value) ? codeLabels[value] : value;
+const diagnosticLabels: Record<string, string> = {
+  EVAL_LOGIC_UNAVAILABLE:
+    "この計算条件に対応する版の評価ワーカーを確認してください",
+  MARKET_STOPPED:
+    "選んだマーケットデータは利用停止中です。利用可能な版で条件を再確認してください",
+  SOURCE_JOB_NOT_REPLAYABLE:
+    "再実行できるのは、受付後に完了・失敗・取消となった計算です",
+  ALL_UNITS_FAILED:
+    "すべての取引で計算に失敗しました。PV結果の取引別診断を確認してください",
+  MISSING_QUOTE: "構築に必要な相場データが不足しています",
+  MISSING_CURVE: "必要なカーブがありません。構築対象を確認してください",
+  MISSING_DISCOUNT_FACTOR: "受払日に適用する割引係数がありません",
+  UNSETTLED_BOND: "受渡前の債券です。評価日と受渡日を確認してください",
+  CURVE_OUT_OF_RANGE: "対象日がカーブの範囲外です",
+  CALENDAR_OUT_OF_RANGE: "対象日が休日カレンダーの収録範囲外です",
+  NON_FINITE_RESULT: "計算値が数値の範囲外です",
+  ROW_ERRORS: "取込に失敗したCSV行があります。各行のエラーを確認してください",
+  WORKER_ERROR: "ワーカーでエラーが発生しました。試行の診断を確認してください",
+  LEASE_EXPIRED: "評価ワーカーとの通信が期限内に確認できませんでした",
+  IMPORT_LEASE_EXPIRED: "取込ワーカーとの通信が期限内に確認できませんでした",
+  BUILD_LEASE_EXPIRED: "構築ワーカーとの通信が期限内に確認できませんでした",
+  STALE_BUILD: "構築対象が更新されました。入力を確認してください",
+  INVALID_OIS: "OISの入力日付と金利を確認してください",
+  CURVE_DOMAIN: "カーブの計算値が探索範囲を外れました",
+  NO_BRACKET: "カーブの解を含む探索区間が見つかりません",
+  NO_CONVERGENCE: "カーブの計算が収束しませんでした",
+};
+export function reasonText(value?: string | null, status?: string) {
+  if (!value || status === "CANCEL_REQUESTED" || status === "CANCELLED")
+    return value;
+  const [code, ...detail] = value.split(": ");
+  if (!/^[A-Z][A-Z_0-9]*$/.test(code)) return value;
+  // Worker errors can include the original Japanese diagnostic and input value.
+  const label =
+    detail.join(": ") ||
+    (Object.hasOwn(diagnosticLabels, code)
+      ? diagnosticLabels[code]
+      : codeLabel(code));
+  return label === value ? value : label + "（" + code + "）";
+}
 export function Status({
   value,
   stopped = false,
@@ -343,6 +394,8 @@ export function ReasonAction({
   busy,
   disabled,
   primary,
+  required = true,
+  children,
   onConfirm,
 }: {
   label: string;
@@ -351,27 +404,30 @@ export function ReasonAction({
   busy: boolean;
   disabled?: boolean;
   primary?: boolean;
+  required?: boolean;
+  children?: React.ReactNode;
   onConfirm: (reason: string) => Promise<boolean>;
 }) {
   const [reason, setReason] = useState("");
   return (
     <div className="actions reason-action">
       <Field
-        label={label + "（必須）"}
+        label={label + (required ? "（必須）" : "（任意）")}
         hint={hint}
-        required
+        required={required}
         value={reason}
         onChange={setReason}
       />
       <button
         className={primary ? "primary" : undefined}
-        disabled={busy || disabled || !reason.trim()}
+        disabled={busy || disabled || (required && !reason.trim())}
         onClick={async () => {
           if (await onConfirm(reason.trim())) setReason("");
         }}
       >
         {button}
       </button>
+      {children}
     </div>
   );
 }

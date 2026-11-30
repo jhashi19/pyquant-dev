@@ -27,14 +27,16 @@
 
 ## 取引登録と市場取込
 
+通常操作の `reason` は省略又は空文字列を許容する。任意メモの空白だけの入力は空文字列として保存する。記入の有無にかかわらず、取引版・採否判断・作成・ロックの履歴を保存する。必須操作の新規受付では省略・空文字列・空白だけの入力を422とする。旧版で空白だけの理由を受け付けた操作IDには、同じ要求の再送時に保存済み応答を返す。
+
 | operationId・要求 | 入力例と確定内容 | 応答・失敗例 |
 |---|---|---|
 | `createTrade` POST `/trades` | `product=DISCOUNT_BOND, side=BUY, book_key=SYN-BOOK-1, issuer_key=SYN-ISSUER, ref_id=R1, cf_ccy=JPY, collateral_ccy=JPY, csa_id=null`。trade_date 2025-04-10、settlement_date 04-14、maturity_date 2026-04-15、effective_from はオフセット付き時刻。`notional="1000000", redemption_amount="1000000", purchase_amount="975000"`、R1の支払規約キーを指定 | 201 `TradeVersion` に `trade_id=T1, trade_version_id=V1, version_state=DRAFT, draft_token`。日付は全て年付きで送る |
 | `updateTradeDraft` PATCH `/trades/{trade_id}/versions/{version_id}`、`previewTrade` POST 同パス末尾 `/preview` | 編集は変更項目と読込時の `draft_token`。プレビューは保存した下書きから検証・契約日程を返す読取操作 | 200。プレビューの `payments[]` は04-14の−975,000 JPYと翌年04-15の+1,000,000 JPY。償還額不足は422と `field=redemption_amount` |
-| `commitTrade`／`discardTrade` POST 同版パス末尾 `/commit`／`/discard` | `{draft_token,reason}`。トークンは版IDと保存済み条件の改訂を識別する。対象・トークン・R1を親行ロック下で検証し、コミット時に契約・イベント・記録時刻・監査を一括確定 | 200、`COMMITTED` 又は `DISCARDED`。入力エラーは422、先行編集・確定済みの変更要求は409。最新の下書きを再読込して差分を表示 |
+| `commitTrade`／`discardTrade` POST 同版パス末尾 `/commit`／`/discard` | `{draft_token,reason}`。初回確定の理由は任意、変更版の確定と破棄の理由は必須。トークンは版IDと保存済み条件の改訂を識別する。対象・トークン・R1を親行ロック下で検証し、コミット時に契約・イベント・記録時刻・監査を一括確定 | 200、`COMMITTED` 又は `DISCARDED`。入力エラーは422、先行編集・確定済みの変更要求は409。最新の下書きを再読込して差分を表示 |
 | `listTrades` GET `/trades`、`getTradeVersion` GET `/trades/{trade_id}/versions/{version_id}` | 一覧は `book_key, product, cf_ccy, version_state, contract_state, business_at, record_cutoff, sort`。通常は取引ごとの表示版、過去照会は両時点で解決。例 `sort=notional` | 指定版の200には条件、`ref_id, version_state, contract_state, payments, history, job_ids`。登録根拠R1とコミット時刻を表示可能 |
 | `createImport` POST `/imports` | `multipart/form-data` の `file, market_date, build_setting_id`。B1の列・単位規則で読み込む。訂正ファイルはZの1行でも可 | 202 `{import_id:I1,status:QUEUED}`、Locationは詳細。受信不能・ファイル欠落は422。受付済みファイルの行エラーは取込詳細に残る |
-| `getImport` GET `/imports/{import_id}`、`decideQuote` POST `/quotes/{quote_version_id}/decisions` | 詳細はファイル名、市場日、状態、試行番号・終了理由、件数、原行・正規化値・入力QA・判断履歴。採否は `{decision:ADOPT または EXCLUDE,reason,previous_decision_id}`（初回はnull） | 詳細200、判断201 `{quote_version_id,decision_id,decision,reason,decided_at}`。理由なし・不正値の採用は422、別タブが先に判断を更新した場合は409 |
+| `getImport` GET `/imports/{import_id}`、`decideQuote` POST `/quotes/{quote_version_id}/decisions` | 詳細はファイル名、市場日、状態、試行番号・終了理由、件数、原行・正規化値・入力QA・判断履歴。採否は `{decision:ADOPT または EXCLUDE,reason,previous_decision_id}`（初回はnull） | 詳細200、判断201 `{quote_version_id,decision_id,decision,reason,decided_at}`。正常行の初回採用だけは理由を省略可。不正行は採用不可。除外・既存判断の更新での理由不足は422、別タブが先に判断を更新した場合は409 |
 | `listQuotes` GET `/quotes` | 市場日の `market_date` と `decision=ADOPT` を必須とし、任意の `quote_key`、`observation_cutoff` で絞る。取込を横断し、各クォート版の現行判断が採用の行を返す。締切は観測時刻と同時を含む | 200の共通一覧。各行は `quote_key, quote_version_id, decision_id, raw_value, raw_unit, normalized_value, normalized_unit, observed_at, import_id, row_no`。同じキーの旧版・訂正版は採用中なら両方を表示し、利用者が判断IDを選ぶ |
 
 取引の下書きは作成時に商品種別を指定する。償還額などの未入力の契約条件は省略又はnullで保存できる。PATCHでは省略は変更なし、nullは未入力に戻す指定。作成・更新とも入力済みの値について型・表記を検証する。保存済み版の `previewTrade` と `commitTrade` は同じ必須項目・契約検証を行い、償還額が空ならどちらも422（`issues[].field=redemption_amount`）でDRAFTを保持する。プレビューを経ずにコミットした場合もこの検証を行う。
@@ -55,12 +57,12 @@ I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", no
 
 | operationId・要求 | 許可状態・要求例 | 成功応答・不成立時 |
 |---|---|---|
-| `createMarket` POST `/markets` | `{market_date,scope,observation_cutoff,fixing_cutoff,build_setting_id:B1,ref_id:R1,decision_ids:[採用OIS,採用Z],reason}`。構築用途の稼働版をサーバーで解決して保存する | 201 `{market_id:M1,state:DRAFT,revision,...}`。同じ業務キーの二重採用・除外版指定・観測締切超過は422。不足構成は下書きで表示 |
+| `createMarket` POST `/markets` | `{market_date,scope,observation_cutoff,fixing_cutoff,build_setting_id:B1,ref_id:R1,decision_ids:[採用OIS,採用Z],reason?}`。構築用途の稼働版をサーバーで解決して保存する | 201 `{market_id:M1,state:DRAFT,revision,...}`。同じ業務キーの二重採用・除外版指定・観測締切超過は422。不足構成は下書きで表示 |
 | `listMarkets` GET `/markets`、`getMarket` GET `/markets/{market_id}` | 検索は `market_id,market_date,state,usable,sort`（例 `sort=-locked_at`）。詳細は指定版に固定 | 一覧は200の共通一覧。詳細は200 `MarketDetail` に親市場、入出力版、`components[], quotes[], build_attempts[], qa_runs[], stop, actions[]`、利用ジョブID。入力の `import_id,row_no,decision_id` から原行へ戻れる |
 | `replaceMarketQuotes` PATCH `/markets/{market_id}/quotes` | DRAFT。例 `{expected_revision,replace_decision_ids:[採用QZ2],remove_quote_keys:[],reason}`。対象キーだけを入れ替える | 200、新revision、再構築を要する構成と無効になったQA。OISの依存が同じならD1を保持 |
 | `startBuild` POST `/markets/{market_id}/builds`、`getBuild` GET `/builds/{build_attempt_id}` | DRAFT。`{expected_revision,component_keys:["JPY_DISCOUNT","ISSUER_Z"]}`。この2キーはB1内で割引（JPY,JPY）と発行体の信用調整を識別する。部分構築では対象を選べる | 202 `{build_attempt_id,market_id,state:BUILDING}`。詳細200に試行状態・対象・ノード・依存・B1/R1/構築用Fixingとロジック版・診断。D1だけ成功なら市場はDRAFT、全必須完了でQA_PENDING |
 | `runMarketQa` POST `/markets/{market_id}/qa` | QA_PENDING。`{expected_revision}`。対象構築物と試行を固定して計測し、保存時に再照合 | 201 `{qa_id,market_id,state,passed,checks[]}`。必須QA不合格も実施結果として201・QA_FAILED。各行に `check_no,artifact_id,input_value,model_value,residual,unit,tolerance,severity,passed` |
-| `ackWarning` POST `/markets/{market_id}/qa/{qa_id}/acknowledgements`、`lockMarket` POST `/markets/{market_id}/lock` | QA_PENDING。警告確認は `{expected_revision,check_no,reason}`、ロックは `{expected_revision,qa_id,reason}` | 確認201、ロック200。ロック時に採用集合・必須構成・試行・合格QA・全警告の確認を突合し、ロック時刻と監査を一括保存。未完了・古いQAは409、必須不合格は警告として許容不可 |
+| `ackWarning` POST `/markets/{market_id}/qa/{qa_id}/acknowledgements`、`lockMarket` POST `/markets/{market_id}/lock` | QA_PENDING。警告確認は `{expected_revision,check_no,reason}`、ロックは `{expected_revision,qa_id,reason?}`。警告の許容理由は項目単位で必須、ロック時の補足は任意 | 確認201、ロック200。ロック時に採用集合・必須構成・試行・合格QA・全警告の確認を突合し、ロック時刻と監査を一括保存。未完了・古いQAは409、必須不合格は警告として許容不可 |
 | `returnMarketDraft`／`discardMarket` POST 市場パス末尾 `/return-to-draft`／`/discard` | `{expected_revision,reason}`。BUILD_FAILED・QA_PENDING・QA_FAILEDから差戻し／破棄可、DRAFTからも破棄可 | 200、新状態と残作業。BUILDINGとLOCKEDからの差戻し・破棄は409 |
 | `cloneMarket` POST `/markets/{market_id}/clones`、`stopMarket` POST `/markets/{market_id}/stop` | LOCKED。複製は `{expected_revision,reason}`、利用停止は `{expected_revision,successor_market_id:M2,reason}`（後継は任意） | 複製201に新ID M2・DRAFT・親M1。停止200にM1・LOCKEDと `stop={stopped_at,reason,successor_market_id}`。旧結果を参照可能。ロック済み版への入力変更・再構築・QA再実行は409 |
 

@@ -5,6 +5,7 @@ import {
   type Reply,
   ApiError,
   codeLabel,
+  reasonText,
   dateTime,
   ErrorBox,
   Facts,
@@ -176,7 +177,15 @@ export function PvForm() {
               label="マーケットデータ版"
               items={markets.data?.items || []}
               id="market_id"
-              display={(r) => r.market_id}
+              display={(r) =>
+                r.market_date +
+                " · " +
+                r.scope +
+                " · ロック " +
+                dateTime(r.locked_at) +
+                " · " +
+                r.market_id
+              }
               value={mid}
               onChange={setMid}
             />
@@ -306,10 +315,10 @@ export function Context({ id }: { id: string }) {
               ],
               ["マーケットデータの情報締切", dateTime(c.market_cutoff)],
               [
-                "Fixing集合",
+                "確定レート（Fixing）の集合",
                 <VersionLink kind="fixing" id={c.fixing_set_id} />,
               ],
-              ["Fixing件数", c.fixing_count],
+              ["確定レート（Fixing）の件数", c.fixing_count],
               [
                 "評価時参照データ版",
                 <VersionLink kind="reference" id={c.ref_id} />,
@@ -468,6 +477,8 @@ export function JobDetail({ id }: { id: string }) {
     task = useTask(),
     [dialog, setDialog] = useState("");
   const enabled = (name: string) => j?.actions.find((a) => a.name === name);
+  const replayReason = reasonText(enabled("replay")?.reason_code);
+  const closeDialog = <button onClick={() => setDialog("")}>閉じる</button>;
   const logic = useLoad<Reply<"getLogicVersion">>(
     dialog === "replay" && j ? "/logic-versions/" + j.logic_id : null,
   );
@@ -512,7 +523,7 @@ export function JobDetail({ id }: { id: string }) {
               ],
               ["処理済み", j.progress.completed + " / " + j.progress.target],
               ["失敗件数", j.coverage.failed],
-              ["計算の終了・受付拒否理由", j.reason],
+              ["計算の終了・受付拒否理由", reasonText(j.reason, j.status)],
               ["マーケットデータの停止理由", j.stop_reason],
               ["受付時刻", dateTime(j.requested_at)],
             ]}
@@ -525,7 +536,7 @@ export function JobDetail({ id }: { id: string }) {
             )}
             <button
               disabled={!enabled("replay")?.enabled}
-              title={enabled("replay")?.reason_code || ""}
+              aria-describedby={replayReason ? "replay-reason" : undefined}
               onClick={() => setDialog("replay")}
             >
               同一条件で再実行
@@ -538,6 +549,9 @@ export function JobDetail({ id }: { id: string }) {
             </button>
             {j.status === "REJECTED" && <a href={pv}>条件を再確認</a>}
           </div>
+          {replayReason && (
+            <p id="replay-reason">再実行できない理由　{replayReason}</p>
+          )}
           {dialog && (
             <div role="dialog" className="component">
               <h2>
@@ -570,21 +584,25 @@ export function JobDetail({ id }: { id: string }) {
                       reload();
                     })
                   }
-                />
+                >
+                  {closeDialog}
+                </ReasonAction>
               )}
               {dialog === "replay" && (
-                <button
-                  disabled={task.busy || !logic.data}
-                  onClick={() =>
-                    task.run(() =>
-                      submit(path + "/replays", undefined, "replay-" + id),
-                    )
-                  }
-                >
-                  この条件で再実行
-                </button>
-              )}{" "}
-              <button onClick={() => setDialog("")}>閉じる</button>
+                <div className="actions">
+                  <button
+                    disabled={task.busy || !logic.data}
+                    onClick={() =>
+                      task.run(() =>
+                        submit(path + "/replays", undefined, "replay-" + id),
+                      )
+                    }
+                  >
+                    この条件で再実行
+                  </button>
+                  {closeDialog}
+                </div>
+              )}
             </div>
           )}
           <h2>実行試行</h2>
@@ -611,7 +629,15 @@ export function JobDetail({ id }: { id: string }) {
                 ),
               },
               { key: "attempt_no", label: "回" },
-              { key: "reason", label: "終了理由" },
+              {
+                key: "reason",
+                label: "終了理由",
+                render: (a) =>
+                  reasonText(
+                    a.reason,
+                    a.reason === j.reason ? j.status : undefined,
+                  ) ?? "—",
+              },
             ]}
           />
           {attempt && (
@@ -624,7 +650,8 @@ export function JobDetail({ id }: { id: string }) {
             <summary>状態履歴</summary>
             {j.history.map((h: Row, i: number) => (
               <p key={i}>
-                {dateTime(h.recorded_at)}　{codeLabel(h.event)}　{h.reason}
+                {dateTime(h.recorded_at)}　{codeLabel(h.event)}　
+                {reasonText(h.reason, h.event)}
               </p>
             ))}
           </details>
@@ -658,7 +685,10 @@ export function Results({ id }: { id: string }) {
                   r.coverage.success + " / " + r.coverage.target + " 取引",
                 ],
                 ["報告通貨", r.report_ccy || "未指定（原通貨別）"],
-                ["計算の終了理由", r.reason],
+                [
+                  "計算の終了理由",
+                  job.data ? reasonText(r.reason, job.data.status) : r.reason,
+                ],
               ]}
             />
           </section>
@@ -704,7 +734,7 @@ export function Results({ id }: { id: string }) {
                   ]}
                 />
               )}
-              <ErrorBox message={u.diagnostic_code ?? ""} />
+              <ErrorBox message={reasonText(u.diagnostic_code) ?? ""} />
               <h2>キャッシュフロー</h2>
               <Grid
                 items={u.cashflows}
@@ -714,7 +744,7 @@ export function Results({ id }: { id: string }) {
                     label: "受払内容",
                     render: (c) => codeLabel(c.event_key),
                   },
-                  { key: "payment_date", label: "計上日" },
+                  { key: "payment_date", label: "受払日" },
                   {
                     key: "amount",
                     label: "金額",

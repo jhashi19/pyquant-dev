@@ -4,6 +4,7 @@ import {
   api,
   ApiError,
   codeLabel,
+  contractAmount,
   dateTime,
   Facts,
   VersionLink,
@@ -240,6 +241,7 @@ export function TradeForm() {
   function savedValue(k: string) {
     const v = t?.[k];
     if (v == null) return "—";
+    if (amountKeys.includes(k)) return contractAmount(String(v));
     if (k === "effective_from") return dateTime(v);
     return ["side", "payment_rule"].includes(k) ? codeLabel(v) : String(v);
   }
@@ -376,9 +378,12 @@ export function TradeForm() {
         {t && !locked && (
           <>
             <ReasonAction
-              label="取引を確定する根拠"
+              label={
+                t.version_no === 1 ? "取引確定のメモ" : "変更を確定する理由"
+              }
               hint="受払日程を確認し、照合した資料や内容を取引履歴に残します。"
               button="取引を確定"
+              required={t.version_no !== 1}
               primary
               busy={busy}
               disabled={changed || !payments.length}

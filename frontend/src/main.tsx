@@ -148,7 +148,11 @@ function App() {
     content = (
       <Details
         path={path}
-        title={parts[1] === "logic-versions" ? "計算ロジック版" : "Fixing集合"}
+        title={
+          parts[1] === "logic-versions"
+            ? "計算ロジック版"
+            : "確定レート（Fixing）の集合"
+        }
       />
     );
   else content = <h1>画面が見つかりません</h1>;

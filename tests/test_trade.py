@@ -27,9 +27,10 @@ def test_draft_commit_and_conflicts(client, seed, database):
     result = send(
         client,
         path + "/commit",
-        {"reason": "A01", "draft_token": b.json()["draft_token"]},
+        {"draft_token": b.json()["draft_token"]},
     )
     assert result.json()["version_state"] == "COMMITTED", result.text
+    assert result.json()["history"][-1]["reason"] == ""
     assert client.get("/api/v1" + path).json()["ref_id"] == seed["ref_id"]
 
 

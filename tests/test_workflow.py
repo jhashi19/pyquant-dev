@@ -3,7 +3,59 @@ from uuid import uuid4
 import pytest
 from workflow import EXAMPLES, KEYS, at
 
-from pyquant import db, markets, worker
+from pyquant import db, jobs, markets, worker
+
+
+def test_decision_reasons_and_warning_acknowledgement(flow):
+    f = flow
+    batch = f.import_csv((EXAMPLES / "market.csv").read_bytes())
+    decisions = []
+    for row in batch["rows"]:
+        path = "/quotes/" + row["quote_version_id"] + "/decisions"
+        assert (
+            f.post(path, {"decision": "EXCLUDE", "reason": "  "}, 422)["code"]
+            == "REASON_REQUIRED"
+        )
+        first = f.post(path, {"decision": "ADOPT"}, 201)
+        assert first["reason"] == ""
+        for next_decision in ("ADOPT", "EXCLUDE"):
+            assert (
+                f.post(
+                    path,
+                    {
+                        "decision": next_decision,
+                        "previous_decision_id": first["decision_id"],
+                    },
+                    422,
+                )["code"]
+                == "REASON_REQUIRED"
+            )
+        assert f.post(path, {"decision": "ADOPT"}, 409)["code"] == "DECISION_CONFLICT"
+        decisions.append(first["decision_id"])
+    m = f.market(decisions)
+    assert m["history"][-1]["reason"] == ""
+    m = f.build(m)
+    path = "/markets/" + m["market_id"]
+    rev = {"expected_revision": m["revision"]}
+    qa = f.post(path + "/qa", rev, 201)
+    lock = {**rev, "qa_id": qa["qa_id"]}
+    # The initial bond checks are mandatory. Exercise the warning policy using
+    # a stored warning on the current QA, including a historical whitespace memo.
+    with db.session() as c:
+        c.execute(
+            "UPDATE qa_check SET severity='WARNING', passed=false, ack_reason=' ' WHERE qa_id=%s AND check_no=1",
+            (qa["qa_id"],),
+        )
+    assert f.post(path + "/lock", lock, 409)["code"] == "QA_INCOMPLETE"
+    ack_path = path + "/qa/" + qa["qa_id"] + "/acknowledgements"
+    f.post(ack_path, {**rev, "check_no": 1, "reason": "  "}, 422)
+    f.post(ack_path, {**rev, "check_no": 1, "reason": "許容範囲を照合"}, 201)
+    locked = f.post(path + "/lock", lock)
+    assert (
+        locked["history"][-1]["event"] == "LOCKED"
+        and locked["history"][-1]["reason"] == ""
+    )
+    assert locked["qa_runs"][0]["checks"][0]["ack_reason"] == "許容範囲を照合"
 
 
 def test_market_partial_invalid_and_stale_worker(flow):
@@ -149,7 +201,7 @@ def test_corrected_market_and_replay(flow, baseline):
     assert f.get("/runs?kind=BUILD")["total"] == 2
 
 
-def test_cancellation_and_expired_attempt(flow, baseline):
+def test_cancellation_and_expired_attempt(flow, baseline, monkeypatch):
     f = flow
     inputs = f.inputs(baseline[0]["trade_id"])
 
@@ -157,6 +209,16 @@ def test_cancellation_and_expired_attempt(flow, baseline):
         ctx = f.post("/contexts/pv", inputs)["context_id"]
         return "/jobs/" + f.post("/jobs/pv", {"context_id": ctx}, 202)["job_id"]
 
+    path = submit()
+    f.post(path + "/cancel", {"reason": "　"}, 422)
+    # The old cancellation API accepted a whitespace-only reason. Preserve
+    # that receipt on an exact retry, but require a reason for a new request.
+    legacy_key = uuid4()
+    with monkeypatch.context() as old:
+        old.setattr(jobs, "require_reason", lambda text: text)
+        original = f.post(path + "/cancel", {"reason": "　"}, key=legacy_key)
+    assert f.post(path + "/cancel", {"reason": "　"}, key=legacy_key) == original
+    f.post(path + "/cancel", {"reason": "　"}, 422)
     path = submit()
     assert f.post(path + "/cancel", {"reason": "取消"})["status"] == "CANCELLED"
     assert f.get(path)["attempts"] == []

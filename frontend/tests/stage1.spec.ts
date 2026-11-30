@@ -21,7 +21,7 @@ async function trade(page: Page, second = false) {
       .getByRole("combobox", { name: "取引ブック", exact: true })
       .selectOption("SYN-BOOK-2");
     for (const [label, value] of [
-      ["額面金額（JPY）", "500000"],
+      ["額面金額（JPY）", "500000.120001"],
       ["償還金額（JPY）", "500000"],
       ["売買代金（JPY）", "487500"],
     ])
@@ -33,15 +33,15 @@ async function trade(page: Page, second = false) {
   await page.getByRole("button", { name: "受払日程を確認" }).click();
   await expect(page.getByText("売買代金の受渡", { exact: true })).toBeVisible();
   const reason = page.getByRole("textbox", {
-    name: "取引を確定する根拠（必須）",
+    name: "取引確定のメモ（任意）",
   });
   const commit = page.getByRole("button", { name: "取引を確定", exact: true });
   await expect(reason).toHaveAccessibleDescription(
     /照合した資料や内容を取引履歴に/,
   );
   await reason.fill("  ");
-  await expect(commit).toBeDisabled();
-  await reason.fill("受払日程を確認");
+  await expect(commit).toBeEnabled();
+  if (second) await reason.fill("受払日程を確認");
   const fieldBox = (await reason.boundingBox())!;
   const buttonBox = (await commit.boundingBox())!;
   expect(
@@ -55,6 +55,9 @@ async function trade(page: Page, second = false) {
   ).toBeVisible();
   await expect(page.getByRole("combobox")).toHaveCount(0);
   await expect(page.getByRole("textbox")).toHaveCount(0);
+  await expect(
+    page.locator(".facts dt").filter({ hasText: "額面金額" }).locator("+ dd"),
+  ).toHaveText(second ? "500,000.120001" : "1,000,000.00");
   return path;
 }
 async function upload(page: Page, file: string, count: number) {
@@ -80,9 +83,13 @@ async function upload(page: Page, file: string, count: number) {
   await page.waitForURL("**/imports/*");
   for (let i = 2; i < 2 + count; i++) {
     const row = page.locator("#row-" + i);
-    await row.getByRole("textbox").fill("原行確認");
+    await expect(row.getByRole("button", { name: "除外" })).toBeDisabled();
+    if (i === 3) await row.getByRole("textbox").fill("原行確認");
     await row.getByRole("button", { name: "採用", exact: true }).click();
     await expect(row.getByText("採用済み", { exact: true })).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: "採用", exact: true }),
+    ).toBeDisabled();
   }
   return new URL(page.url()).pathname;
 }
@@ -98,7 +105,7 @@ async function buildAndLock(page: Page, hour: string) {
     page.getByRole("columnheader", { name: "残差（bp）" }),
   ).toBeVisible();
   time(at(hour));
-  await page.getByLabel("評価用にロックする根拠（必須）").fill("必須QA通過");
+  await expect(page.getByLabel("ロック時のメモ（任意）")).toHaveValue("");
   await page.getByRole("button", { name: "評価用にロック" }).click();
   await expect(page.getByText("ロック済み", { exact: true })).toBeVisible();
 }
@@ -191,7 +198,9 @@ test("取引登録、市場の訂正、同一条件再実行と入力来歴", as
   await page.getByRole("link", { name: "マーケットデータを新規作成" }).click();
   await page.getByLabel(/JPY-OIS-SYN/).check();
   await page.getByLabel(/ISSUER-Z-SYN/).check();
-  await page.getByLabel("マーケットデータの作成目的（必須）").fill("合成市場");
+  await expect(
+    page.getByLabel("マーケットデータの作成目的（任意）"),
+  ).toHaveValue("");
   await page.getByRole("button", { name: "下書きを作成" }).click();
   await expect(
     page.getByRole("heading", { name: "マーケットデータの詳細" }),
@@ -201,6 +210,15 @@ test("取引登録、市場の訂正、同一条件再実行と入力来歴", as
   await expect(
     page.getByRole("button", { name: "評価用にロック" }),
   ).toBeDisabled();
+  await page.getByRole("button", { name: "構築", exact: true }).click();
+  await page.locator('a[href*="/builds/"]').first().click();
+  for (const [component, valueLabel] of [
+    ["円の基準割引カーブ", "終点の割引係数（無単位）"],
+    ["発行体の信用スプレッド", "年率Zスプレッド（小数）"],
+  ]) {
+    const artifact = page.locator("article").filter({ hasText: component });
+    await expect(artifact.getByText(valueLabel)).toBeVisible();
+  }
   time(at("16:05"));
   const j1 = await pv(page, tid, "16:00", "980,000.00", true);
   await expect(page.getByText("98.000000", { exact: true })).toHaveCount(2);
@@ -223,6 +241,21 @@ test("取引登録、市場の訂正、同一条件再実行と入力来歴", as
   await page.getByRole("button", { name: "入力を差し替える" }).click();
   await expect(page.locator('tbody a[href="' + i2 + '#row-2"]')).toBeVisible();
   await buildAndLock(page, "16:20");
+  await page.goto(url + "/calculations/pv?trade_id=" + tid);
+  await page.getByLabel("マーケットデータの選び方").selectOption("EXPLICIT");
+  const versions = page.getByLabel("マーケットデータ版", { exact: true });
+  for (const [path, time] of [
+    [m1, "15:45"],
+    [m2, "16:20"],
+  ]) {
+    const id = path.split("/")[2];
+    await expect(versions.locator('option[value="' + id + '"]')).toContainText(
+      new RegExp("2025-04-15.*JPY_SYN.*" + time + ".*" + id),
+    );
+  }
+  await versions.selectOption(m2.split("/")[2]);
+  await page.getByRole("button", { name: "条件を確認" }).click();
+  await expect(page.locator('main a[href="' + m2 + '"]')).toBeVisible();
   const held = await page.context().newPage();
   await context(held, tid, "16:00");
   await page.goto(url + m1);
@@ -348,7 +381,7 @@ test("入力不備の下書き・CSVと部分構築を確認する", async ({ pa
   ).toBeVisible();
   await page.getByRole("link", { name: "マーケットデータを新規作成" }).click();
   await page.getByLabel(/JPY-OIS-SYN/).check();
-  await page.getByLabel("マーケットデータの作成目的（必須）").fill("部分構築");
+  await page.getByLabel("マーケットデータの作成目的（任意）").fill("部分構築");
   await page.getByRole("button", { name: "下書きを作成" }).click();
   await page.getByRole("button", { name: "構築", exact: true }).click();
   await page
@@ -427,7 +460,11 @@ test("評価版切替後に開いていた条件から起動すると拒否理�
   await start.click();
   expect((await response).status()).toBe(409);
   await expect(
-    page.getByText("EVAL_LOGIC_UNAVAILABLE", { exact: true }),
+    page
+      .locator("dd")
+      .filter({
+        hasText: /評価ワーカーを確認してください（EVAL_LOGIC_UNAVAILABLE）/,
+      }),
   ).toBeVisible();
   await expect(page.getByRole("link", { name: "条件を再確認" })).toBeVisible();
   await expect(

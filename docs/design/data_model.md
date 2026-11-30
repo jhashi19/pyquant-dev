@@ -122,7 +122,7 @@ V1は04-10に発効・コミット。別の履歴試験で04-10発効のV2を04-
 | 関係・キー | 主要列・制約 |
 |---|---|
 | `import_batch`、`import_row`、`import_error` | 取込ごとに新ID、市場日、元ファイル名・出所、B1のFK、原本（`bytea`）、依頼／開始／終了・状態・件数・終了理由。現行試行ID・取得時に加算する試行番号・リース期限を保持する。行PK `(import_id,row_no)` にUTF-8の原行・原表記・単位を置く。行エラーは同じ行と列・コード・理由へ結ぶ |
-| `quote_version`、`quote_decision` | 各有効行からPK `quote_version_id`、業務 `quote_key`、原行FK（一意）、十進正規化値・単位・観測日時・情報源を生成。判断はPK `decision_id` ごとに採用／除外、版・理由・時刻を追記。採用済みの履歴は後の判断後も参照可能 |
+| `quote_version`、`quote_decision` | 各有効行からPK `quote_version_id`、業務 `quote_key`、原行FK（一意）、十進正規化値・単位・観測日時・情報源を生成。判断はPK `decision_id` ごとに採用／除外、版・理由・時刻を追記。正常行の初回採用では理由を空文字列で保存できる。採用済みの履歴は後の判断後も参照可能 |
 | `market_snapshot`、`market_quote`、`market_stop` | PK `market_id`、市場範囲・市場日、採用最終観測時点、構築用締切、B1・R1・指定構築logic_id、親市場ID、状態・内容の改訂番号 `revision`、作成／ロック時刻。`market_quote` はPK `(market_id,quote_key)`、選択版・その版を採用したdecision_idと流用元を参照。停止記録はPK/FK `market_id`、停止時刻、理由、任意の後継市場FK。複製元・後継には別IDを要求する |
 | `market_component` | PK `(market_id,component_key)`、構築対象・状態・採用artifact_id（未構築時NULL）。構成キーは種別付き。割引は（CF通貨,担保通貨）、信用調整は（発行体,CF通貨,担保通貨,方式）、予測は（指数,テナー）。キーの型別に必須列と一意制約を持つ |
 | `build_attempt`、`artifact`、`curve_node`、`issuer_spread` | 試行PK `build_attempt_id` に下書き市場・開始時revision、B1・R1・構築用Fixing集合と締切、実際のlogic_id、開始／終了・状態・反復等を記録。`artifact` はPK `artifact_id`、構成キー・作成試行FK、原点と適用区間。ノードはPK `(artifact_id,node_date)`、有限な基準DF、補間規約。信用構成はPK/FK `artifact_id` に年率s・方式を持ち、基準カーブ版は依存関係で固定する |

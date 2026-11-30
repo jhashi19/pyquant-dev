@@ -124,8 +124,8 @@ def action(name, enabled, reason="INVALID_STATE"):
     }
 
 
-def reason(data):
-    value = data.get("reason", "").strip()
+def require_reason(value):
+    value = value.strip()
     if not value:
         raise Problem("REASON_REQUIRED", "理由を入力してください", field="reason")
     return value

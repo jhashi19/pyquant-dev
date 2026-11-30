@@ -1,8 +1,14 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+# For new operations require_reason enforces this pattern after receipt lookup.
+# Older versions could accept whitespace; their receipts must still replay.
+RequiredReason = Annotated[
+    str, Field(min_length=1, json_schema_extra={"pattern": r"\S"})
+]
 
 Status = Literal[
     "RECEIVED",

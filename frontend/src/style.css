@@ -150,10 +150,18 @@ input.file-selected::file-selector-button {
   min-width: 0;
 }
 .reason-action input,
-.reason-action button {
+.reason-action button,
+.filter input,
+.filter select,
+.filter button,
+.filter a {
   font-size: 14px;
   line-height: 20px;
   min-height: 36px;
+}
+.filter a {
+  display: inline-flex;
+  align-items: center;
 }
 input:not([type="checkbox"]),
 select,

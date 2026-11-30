@@ -12,6 +12,7 @@ from .contracts import (
     JobDetail,
     JobReceipt,
     PvResults,
+    RequiredReason,
     submission_responses,
 )
 from .db import (
@@ -24,6 +25,7 @@ from .db import (
     now,
     one,
     page,
+    require_reason,
     rows,
     session,
     write,
@@ -63,7 +65,7 @@ class Submit(BaseModel):
 
 
 class Cancel(BaseModel):
-    reason: str = Field(min_length=1)
+    reason: RequiredReason
 
 
 def context_detail(c, id):
@@ -396,20 +398,21 @@ def get_job(job_id: UUID):
 )
 def cancel(request: Request, job_id: UUID, body: Cancel):
     def save(c):
+        why = require_reason(body.reason)
         r = one(
             c,
             "SELECT r.status FROM run r JOIN evaluation e ON r.run_id=e.job_id WHERE job_id=%s FOR UPDATE OF r",
             (job_id,),
         )
         if r["status"] in ("QUEUED", "RUNNING"):
-            audit(c, job_id, "CANCEL_REQUESTED", body.reason)
+            audit(c, job_id, "CANCEL_REQUESTED", why)
             state = "CANCELLED" if r["status"] == "QUEUED" else "CANCEL_REQUESTED"
             c.execute(
                 "UPDATE run SET status=%s,reason=%s,ended_at=%s WHERE run_id=%s",
-                (state, body.reason, now() if state == "CANCELLED" else None, job_id),
+                (state, why, now() if state == "CANCELLED" else None, job_id),
             )
             if state == "CANCELLED":
-                audit(c, job_id, state, body.reason)
+                audit(c, job_id, state, why)
         return job_detail(c, job_id)
 
     response = write(request, body, 200, save)

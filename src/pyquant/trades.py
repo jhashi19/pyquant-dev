@@ -5,9 +5,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Request
 from psycopg import sql
-from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-from .contracts import TradeVersion
+from .contracts import RequiredReason, TradeVersion
 from .db import (
     Problem,
     audit,
@@ -17,7 +17,7 @@ from .db import (
     one,
     page,
     query_page,
-    reason,
+    require_reason,
     rows,
     session,
     write,
@@ -63,9 +63,16 @@ class EditTrade(Terms):
     draft_token: UUID
 
 
-class Decision(BaseModel):
+class Commit(BaseModel):
     draft_token: UUID
-    reason: str
+    reason: str = Field(
+        default_factory=str, description="初回確定時は任意。変更版の確定時は必須。"
+    )
+
+
+class Discard(BaseModel):
+    draft_token: UUID
+    reason: RequiredReason
 
 
 def trade_detail(c, id, vid, lock=False):
@@ -217,7 +224,11 @@ def preview(trade_id: UUID, version_id: UUID):
 def finish(c, id, vid, body, commit):
     t = draft(c, id, vid, body.draft_token)
     state = "COMMITTED" if commit else "DISCARDED"
-    why = reason(body.model_dump())
+    why = (
+        body.reason.strip()
+        if commit and t["version_no"] == 1
+        else require_reason(body.reason)
+    )
     if commit:
         for p in contract(c, t):
             c.execute(
@@ -250,7 +261,7 @@ def finish(c, id, vid, body, commit):
 
 
 @router.post(PATH + "/commit", operation_id="commitTrade", response_model=TradeVersion)
-def commit_trade(request: Request, trade_id: UUID, version_id: UUID, body: Decision):
+def commit_trade(request: Request, trade_id: UUID, version_id: UUID, body: Commit):
     return write(
         request, body, 200, lambda c: finish(c, trade_id, version_id, body, True)
     )
@@ -259,7 +270,7 @@ def commit_trade(request: Request, trade_id: UUID, version_id: UUID, body: Decis
 @router.post(
     PATH + "/discard", operation_id="discardTrade", response_model=TradeVersion
 )
-def discard_trade(request: Request, trade_id: UUID, version_id: UUID, body: Decision):
+def discard_trade(request: Request, trade_id: UUID, version_id: UUID, body: Discard):
     return write(
         request, body, 200, lambda c: finish(c, trade_id, version_id, body, False)
     )
