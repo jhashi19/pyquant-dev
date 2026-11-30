@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from psycopg import sql
 from pydantic import AwareDatetime, BaseModel, Field
 
+from .contracts import MarketDetail
 from .db import (
     Problem,
     action,
@@ -86,7 +87,7 @@ def guard(c, id, revision, states):
 def picks(c, id):
     return rows(
         c,
-        """SELECT q.*,mq.decision_id,r.raw_line FROM market_quote mq JOIN quote_version q USING(quote_version_id,quote_key)
+        """SELECT q.*,mq.decision_id,r.raw_line FROM market_quote mq JOIN normalized_quote q USING(quote_version_id,quote_key)
      JOIN import_row r USING(import_id,row_no) WHERE mq.market_id=%s ORDER BY quote_key""",
         (id,),
     )
@@ -242,7 +243,12 @@ def put_quotes(c, id, chosen):
         )
 
 
-@router.post("/markets", operation_id="createMarket", status_code=201)
+@router.post(
+    "/markets",
+    operation_id="createMarket",
+    response_model=MarketDetail,
+    status_code=201,
+)
 def create_market(request: Request, body: NewMarket):
     def create(c):
         ref = get_ref(c, body.ref_id)
@@ -311,13 +317,15 @@ def list_markets(
         )
 
 
-@router.get(PATH, operation_id="getMarket")
+@router.get(PATH, operation_id="getMarket", response_model=MarketDetail)
 def get_market(market_id: UUID):
     with session() as c:
         return detail(c, market_id)
 
 
-@router.patch(PATH + "/quotes", operation_id="replaceMarketQuotes")
+@router.patch(
+    PATH + "/quotes", operation_id="replaceMarketQuotes", response_model=MarketDetail
+)
 def replace(request: Request, market_id: UUID, body: Replacement):
     def save(c):
         m = guard(c, market_id, body.expected_revision, ["DRAFT"])
@@ -496,7 +504,7 @@ def ack(request: Request, market_id: UUID, qa_id: UUID, body: Ack):
     return write(request, body, 201, save)
 
 
-@router.post(PATH + "/lock", operation_id="lockMarket")
+@router.post(PATH + "/lock", operation_id="lockMarket", response_model=MarketDetail)
 def lock(request: Request, market_id: UUID, body: Lock):
     def save(c):
         m = guard(c, market_id, body.expected_revision, ["QA_PENDING"])
@@ -535,21 +543,32 @@ def change_state(c, id, body, target):
     return detail(c, id)
 
 
-@router.post(PATH + "/return-to-draft", operation_id="returnMarketDraft")
+@router.post(
+    PATH + "/return-to-draft",
+    operation_id="returnMarketDraft",
+    response_model=MarketDetail,
+)
 def return_draft(request: Request, market_id: UUID, body: Change):
     return write(
         request, body, 200, lambda c: change_state(c, market_id, body, "DRAFT")
     )
 
 
-@router.post(PATH + "/discard", operation_id="discardMarket")
+@router.post(
+    PATH + "/discard", operation_id="discardMarket", response_model=MarketDetail
+)
 def discard(request: Request, market_id: UUID, body: Change):
     return write(
         request, body, 200, lambda c: change_state(c, market_id, body, "DISCARDED")
     )
 
 
-@router.post(PATH + "/clones", operation_id="cloneMarket", status_code=201)
+@router.post(
+    PATH + "/clones",
+    operation_id="cloneMarket",
+    response_model=MarketDetail,
+    status_code=201,
+)
 def clone(request: Request, market_id: UUID, body: Change):
     def save(c):
         m = guard(c, market_id, body.expected_revision, ["LOCKED"])
@@ -576,7 +595,7 @@ def clone(request: Request, market_id: UUID, body: Change):
     return write(request, body, 201, save)
 
 
-@router.post(PATH + "/stop", operation_id="stopMarket")
+@router.post(PATH + "/stop", operation_id="stopMarket", response_model=MarketDetail)
 def stop(request: Request, market_id: UUID, body: Stop):
     def save(c):
         m = guard(c, market_id, body.expected_revision, ["LOCKED"])

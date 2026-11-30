@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 from functools import lru_cache
+from io import BytesIO
 from importlib.metadata import version as installed_version
 from pathlib import Path
 from zipfile import ZipFile
@@ -37,7 +38,9 @@ def version():
 def worker_identity():
     wheel = Path(os.environ["PYQUANT_WHEEL"]).resolve()
     lock = wheel.parent / "requirements.lock"
-    with ZipFile(wheel) as archive:
+    wheel_bytes = wheel.read_bytes()
+    lock_bytes = lock.read_bytes()
+    with ZipFile(BytesIO(wheel_bytes)) as archive:
         metadata = json.loads(archive.read("pyquant/_build.json"))
         for name in archive.namelist():
             if (
@@ -48,11 +51,11 @@ def worker_identity():
                 installed = PACKAGE / name.removeprefix("pyquant/")
                 if installed.read_bytes() != archive.read(name):
                     raise RuntimeError(f"Worker package differs from wheel: {name}")
-    digest = sha(lock.read_bytes())
+    digest = sha(lock_bytes)
     if metadata["lock_sha256"] != digest:
         raise RuntimeError("Worker dependency lock differs from the archived build")
     for package, pin in re.findall(
-        r"^([a-zA-Z0-9_.-]+)(?:\[[^]]+\])?==([^\s;]+)", lock.read_text(), re.M
+        r"^([a-zA-Z0-9_.-]+)(?:\[[^]]+\])?==([^\s;]+)", lock_bytes.decode("utf-8"), re.M
     ):
         if installed_version(package) != pin:
             raise RuntimeError(f"Installed dependency differs from lock: {package}")
@@ -63,7 +66,7 @@ def worker_identity():
         raise RuntimeError("Worker source version differs from wheel")
     return {
         **version(),
-        "artifact_sha256": sha(wheel.read_bytes()),
+        "artifact_sha256": sha(wheel_bytes),
         "lock_sha256": digest,
     }
 

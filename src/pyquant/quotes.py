@@ -156,7 +156,7 @@ def get_import(import_id: UUID):
         items = rows(
             c,
             """SELECT i.row_no,i.raw_line,i.issue,q.quote_version_id,q.quote_key,q.raw_value,q.raw_unit,q.normalized_value,
-          q.observed_at,q.source FROM import_row i LEFT JOIN quote_version q USING(import_id,row_no) WHERE i.import_id=%s ORDER BY row_no""",
+          q.observed_at,q.source FROM import_row i LEFT JOIN normalized_quote q USING(import_id,row_no) WHERE i.import_id=%s ORDER BY row_no""",
             (import_id,),
         )
         for item in items:
@@ -214,7 +214,7 @@ def list_quotes(
     with session() as c:
         data = rows(
             c,
-            """SELECT q.*,d.decision_id,'decimal' AS normalized_unit FROM quote_version q JOIN import_batch b USING(import_id)
+            """SELECT q.*,d.decision_id,'decimal' AS normalized_unit FROM normalized_quote q JOIN import_batch b USING(import_id)
         JOIN LATERAL (SELECT decision_id,decision FROM quote_decision WHERE quote_version_id=q.quote_version_id ORDER BY seq DESC LIMIT 1) d ON true
         WHERE b.market_date=%s AND d.decision=%s AND q.quote_key=coalesce(%s,q.quote_key) AND q.observed_at<=coalesce(%s,q.observed_at)
         ORDER BY q.quote_key,q.observed_at DESC,q.quote_version_id""",

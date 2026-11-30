@@ -44,7 +44,7 @@ def test_market_partial_invalid_and_stale_worker(flow):
 def test_corrected_market_and_replay(flow, baseline):
     f = flow
     t, batch, m = baseline
-    assert float(batch["rows"][0]["normalized_value"]) == 0.01
+    assert batch["rows"][0]["normalized_value"] == "0.01"
     assert m["components"][0]["nodes"][0]["df"] == pytest.approx(
         0.990098876056846, abs=1e-10
     )
@@ -115,6 +115,22 @@ def test_corrected_market_and_replay(flow, baseline):
     assert rejected["job_id"] and rejected["status"] == "REJECTED"
     assert not f.post("/jobs/" + rejected["job_id"] + "/replays", status=409)["job_id"]
     f.post("/contexts/pv", inputs, 422)
+    explicit = {
+        **inputs,
+        "market": {"mode": "EXPLICIT", "market_id": m2["market_id"], "scope": "OTHER"},
+        "market_cutoff": at("14:59"),
+    }
+    selected = f.post("/contexts/pv", explicit)
+    assert selected["market_id"] == m2["market_id"]
+    assert selected["requested"]["market_cutoff"] == explicit["market_cutoff"]
+    assert (
+        f.post(
+            "/contexts/pv",
+            {**explicit, "market": {"mode": "EXPLICIT", "market_id": m["market_id"]}},
+            422,
+        )["code"]
+        == "NO_ELIGIBLE_MARKET"
+    )
     f.time("16:30")
     c2 = f.post("/contexts/pv", {**inputs, "market_cutoff": at("16:30")})
     j2 = f.post("/jobs/pv", dict(context_id=c2["context_id"]), 202)["job_id"]

@@ -1,7 +1,8 @@
 import { useState } from "react";
-import type { components } from "./api-schema";
+import type { operations } from "./api-schema";
 import {
   api,
+  type Reply,
   ApiError,
   dateTime,
   ErrorBox,
@@ -37,7 +38,6 @@ const final = [
 export function PvForm() {
   const trades = useLoad("/trades?version_state=COMMITTED&page_size=500"),
     settings = useLoad("/settings?state=PUBLISHED"),
-    refs = useLoad("/reference-sets"),
     markets = useLoad("/markets?usable=true&page_size=500");
   const [selected, setSelected] = useState<string[]>(
     q.get("trade_id") ? [q.get("trade_id")!] : [],
@@ -48,7 +48,7 @@ export function PvForm() {
   const [p, setP] = useState(""),
     [ex, setEx] = useState(""),
     [report, setReport] = useState(""),
-    [scope, setScope] = useState("JPY_SYN");
+    [scope, setScope] = useState("");
   const [date, setDate] = useState(localDate),
     [times, setTimes] = useState<Record<string, string>>(() => {
       const current = new Date().toISOString();
@@ -62,6 +62,16 @@ export function PvForm() {
         ].map((k) => [k, current]),
       );
     });
+  const refs = useLoad<Reply<"listRefSets">>(
+    "/reference-sets?ref_as_of=" + encodeURIComponent(times.ref_as_of),
+  );
+  const refId = rid || refs.data?.items[0]?.ref_id;
+  const eligible = refs.data?.items.some((r) => r.ref_id === refId);
+  const ref = useLoad<Reply<"getRefSet">>(
+    eligible ? "/reference-sets/" + refId : null,
+  );
+  const scopes = ref.data?.scopes.map((r) => r.scope) ?? [];
+  const currentScope = scopes.includes(scope) ? scope : (scopes[0] ?? "");
   const task = useTask();
   const prices =
       settings.data?.items.filter((r: Row) => r.kind === "PRICING") || [],
@@ -77,16 +87,25 @@ export function PvForm() {
     ref_as_of: "参照データ基準時点",
   };
   async function confirm() {
-    const r = await api("/contexts/pv", "POST", {
-      valuation_date: date,
-      trade_ids: selected,
-      ...times,
-      market: mode === "LATEST" ? { mode, scope } : { mode, market_id: mid },
-      ref_id: rid || null,
-      pricing_setting_id: pricing,
-      execution_setting_id: execution,
-      report_ccy: report || null,
-    });
+    const input: operations["confirmPv"]["requestBody"]["content"]["application/json"] =
+      {
+        valuation_date: date,
+        trade_ids: selected,
+        trade_as_of: times.trade_as_of,
+        trade_record_cutoff: times.trade_record_cutoff,
+        market_cutoff: times.market_cutoff,
+        fixing_cutoff: times.fixing_cutoff,
+        ref_as_of: times.ref_as_of,
+        market:
+          mode === "LATEST"
+            ? { mode: "LATEST", scope: currentScope }
+            : { mode: "EXPLICIT", market_id: mid },
+        ref_id: rid || null,
+        pricing_setting_id: pricing,
+        execution_setting_id: execution,
+        report_ccy: report || null,
+      };
+    const r = await api<Reply<"confirmPv">>("/contexts/pv", "POST", input);
     location.href = contexts + r.context_id;
   }
   return (
@@ -123,7 +142,12 @@ export function PvForm() {
             </select>
           </label>
           {mode === "LATEST" ? (
-            <Field label="市場範囲" value={scope} onChange={setScope} />
+            <Field
+              label="市場範囲"
+              choices={scopes}
+              value={currentScope}
+              onChange={setScope}
+            />
           ) : (
             <Select
               label="市場版"
@@ -142,7 +166,10 @@ export function PvForm() {
             id="ref_id"
             display={(r) => r.set_key + " v" + r.version_no}
             value={rid}
-            onChange={setRid}
+            onChange={(v) => {
+              setRid(v);
+              setScope("");
+            }}
             empty="基準時点から解決"
           />
           <Select
@@ -175,7 +202,13 @@ export function PvForm() {
               key={k}
               label={v}
               value={times[k]}
-              onChange={(value) => setTimes({ ...times, [k]: value })}
+              onChange={(value) => {
+                setTimes({ ...times, [k]: value });
+                if (k === "ref_as_of") {
+                  setRid("");
+                  setScope("");
+                }
+              }}
             />
           ))}
         </div>
@@ -184,6 +217,7 @@ export function PvForm() {
             task.error ||
             trades.error ||
             refs.error ||
+            ref.error ||
             settings.error ||
             markets.error
           }
@@ -191,7 +225,14 @@ export function PvForm() {
         <div className="actions">
           <button
             className="primary"
-            disabled={!selected.length || !pricing || !execution || task.busy}
+            disabled={
+              !selected.length ||
+              !eligible ||
+              (mode === "LATEST" ? !currentScope : !mid) ||
+              !pricing ||
+              !execution ||
+              task.busy
+            }
             onClick={() => task.run(confirm)}
           >
             条件を確認
@@ -205,13 +246,7 @@ async function submit(path: string, body: unknown, slot: string) {
   const key = sessionStorage.getItem(slot) || crypto.randomUUID();
   sessionStorage.setItem(slot, key);
   try {
-    const r: components["schemas"]["JobReceipt"] = await api(
-      path,
-      "POST",
-      body,
-      key,
-      true,
-    );
+    const r: Reply<"startPv", 202> = await api(path, "POST", body, key, true);
     sessionStorage.removeItem(slot);
     location.href = "/jobs/" + r.job_id;
   } catch (e) {
@@ -225,7 +260,7 @@ async function submit(path: string, body: unknown, slot: string) {
   }
 }
 export function Context({ id }: { id: string }) {
-  const { data: c, error } = useLoad("/contexts/" + id),
+  const { data: c, error } = useLoad<Reply<"getContext">>("/contexts/" + id),
     task = useTask();
   return (
     <>
@@ -382,11 +417,19 @@ export function JobList() {
 }
 export function JobDetail({ id }: { id: string }) {
   const path = "/jobs/" + id,
-    { data: j, error, reload } = useRecord(path, () => true),
+    {
+      data: j,
+      error,
+      reload,
+      lastFetchedAt,
+    } = useRecord<Reply<"getJob">>(path, (r) => !final.includes(r.status)),
     task = useTask(),
     [why, setWhy] = useState(""),
     [dialog, setDialog] = useState("");
-  const enabled = (name: string) => j.actions.find((a: Row) => a.name === name);
+  const enabled = (name: string) => j?.actions.find((a) => a.name === name);
+  const logic = useLoad<Reply<"getLogicVersion">>(
+    dialog === "replay" && j ? "/logic-versions/" + j.logic_id : null,
+  );
   const [attempt, setAttempt] = useState<Row | null>(null);
   return (
     <>
@@ -397,7 +440,11 @@ export function JobDetail({ id }: { id: string }) {
         </div>
         {j && <Status value={j.status} />}
       </header>
-      <ErrorBox message={error || task.error} />
+      <div className="actions">
+        <span>最終取得 {dateTime(lastFetchedAt)}</span>
+        <button onClick={reload}>再取得</button>
+      </div>
+      <ErrorBox message={error || task.error || logic.error} />
       {j && (
         <section className="panel">
           <Facts
@@ -454,11 +501,27 @@ export function JobDetail({ id }: { id: string }) {
                   ? "取消の確認"
                   : "同一条件で再実行しますか"}
               </h2>
+              {dialog === "replay" && (
+                <Facts
+                  fields={[
+                    ["元ジョブ", id],
+                    ["市場版", j.market_id],
+                    ["市場の停止理由", j.stop_reason ?? "利用可能"],
+                    ["評価ロジック", j.logic_id],
+                    ["実行物 SHA-256", logic.data?.artifact_sha256],
+                    ["依存ロック SHA-256", logic.data?.lock_sha256],
+                  ]}
+                />
+              )}
               {dialog === "cancel" && (
                 <Field label="取消理由" value={why} onChange={setWhy} />
               )}
               <button
-                disabled={task.busy || (dialog === "cancel" && !why.trim())}
+                disabled={
+                  task.busy ||
+                  (dialog === "replay" && !logic.data) ||
+                  (dialog === "cancel" && !why.trim())
+                }
                 onClick={() =>
                   task.run(async () => {
                     if (dialog === "replay")
@@ -528,8 +591,8 @@ export function JobDetail({ id }: { id: string }) {
 }
 export function Results({ id }: { id: string }) {
   const path = "/jobs/" + id,
-    { data: r, error } = useLoad(path + "/pv"),
-    job = useLoad(path);
+    { data: r, error } = useLoad<Reply<"getPvResults">>(path + "/pv"),
+    job = useLoad<Reply<"getJob">>(path);
   return (
     <>
       <header>
@@ -565,7 +628,7 @@ export function Results({ id }: { id: string }) {
               報告通貨合計　{money(r.report_total)} {r.report_ccy}
             </p>
           )}
-          {r.items.map((u: Row) => (
+          {r.items.map((u) => (
             <section className="panel" key={u.trade_id + u.result_ccy}>
               <header>
                 <div>
@@ -597,7 +660,7 @@ export function Results({ id }: { id: string }) {
                   ]}
                 />
               )}
-              <ErrorBox message={u.diagnostic_code} />
+              <ErrorBox message={u.diagnostic_code ?? ""} />
               <h2>キャッシュフロー</h2>
               <Grid
                 items={u.cashflows}

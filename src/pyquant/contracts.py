@@ -1,8 +1,8 @@
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 Status = Literal[
     "RECEIVED",
@@ -25,13 +25,25 @@ class JobReceipt(BaseModel):
     status: Status
 
 
+class Issue(BaseModel):
+    code: str
+    message: str
+    field: str | None = None
+
+
+class Conflict(BaseModel):
+    current_state: str
+    current_revision: int | None = None
+    current_draft_token: UUID | None = None
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str
-    issues: list[dict]
+    issues: list[Issue]
     job_id: UUID | None
     status: Literal["REJECTED"] | None
-    conflict: dict | None = None
+    conflict: Conflict | None = None
 
 
 class Coverage(BaseModel):
@@ -93,3 +105,187 @@ submission_responses = {
     200: {"model": JobReceipt},
     **{code: {"model": ErrorDetail} for code in (400, 404, 409, 422)},
 }
+
+
+class StoredDetail(BaseModel):
+    # Also retain database lineage columns in the public representation.
+    model_config = ConfigDict(extra="allow")
+
+
+class Action(BaseModel):
+    name: str
+    enabled: bool
+    reason_code: str | None
+    message: str
+
+
+class Event(BaseModel):
+    event: str
+    reason: str
+    recorded_at: datetime
+
+
+class LogicVersion(BaseModel):
+    logic_id: UUID
+    version: str
+    git_sha: str
+    dirty: bool
+    artifact_sha256: str
+    lock_sha256: str
+
+
+class ReferenceScope(BaseModel):
+    scope: str
+
+
+class ReferenceVersion(StoredDetail):
+    ref_id: UUID
+    set_key: str
+    version_no: int
+    state: str
+    rules: dict
+
+
+class ReferenceDetail(ReferenceVersion):
+    scopes: list[ReferenceScope]
+
+
+class ReferencePage(BaseModel):
+    items: list[ReferenceVersion]
+    page: int
+    page_size: int
+    total: int
+
+
+class TradeVersion(StoredDetail):
+    trade_id: UUID
+    trade_version_id: UUID
+    version_state: Literal["DRAFT", "COMMITTED", "SUPERSEDED", "DISCARDED"]
+    contract_state: Literal["ACTIVE", "CANCELLED"] | None
+    ref_id: UUID | None
+    committed_at: datetime | None
+    draft_token: UUID
+    payments: list[dict]
+    history: list[Event]
+    job_ids: list[UUID]
+
+
+class ContextMember(BaseModel):
+    trade_id: UUID
+    trade_version_id: UUID
+    collateral_ccy: str
+
+
+class ContextDetail(StoredDetail):
+    context_id: UUID
+    trade_set_id: UUID
+    members: list[ContextMember]
+    valuation_date: date
+    ref_id: UUID
+    market_id: UUID
+    market_cutoff: datetime
+    pricing_setting_id: UUID
+    execution_setting_id: UUID
+    build_setting_id: UUID
+    fixing_set_id: UUID
+    fixing_count: int
+    eval_logic_id: UUID
+    report_ccy: str | None
+    requested: dict
+    submitted_job_id: UUID | None
+
+
+class Progress(BaseModel):
+    completed: int
+    target: int
+
+
+class Attempt(StoredDetail):
+    attempt_id: UUID
+    attempt_no: int
+    reason: str | None
+
+
+class JobDetail(JobReceipt, StoredDetail):
+    market_id: UUID
+    stop_reason: str | None
+    logic_id: UUID
+    reason: str | None
+    requested_at: datetime
+    progress: Progress
+    coverage: Coverage
+    attempts: list[Attempt]
+    actions: list[Action]
+    history: list[Event]
+
+
+class MissingComponent(BaseModel):
+    component_key: str
+    state: Literal["MISSING"]
+    artifact_id: None
+
+
+class DiscountNode(BaseModel):
+    node_date: date
+    df: float
+
+
+class CreditNode(BaseModel):
+    node_date: date
+    adjusted_df: float
+
+
+class QuoteInput(StoredDetail):
+    quote_key: str
+    quote_version_id: UUID
+    import_id: UUID
+    row_no: int
+    raw_value: str
+    raw_unit: str
+    raw_line: str
+    normalized_value: str
+
+
+class BuiltComponent(StoredDetail):
+    component_key: str
+    state: Literal["BUILT"]
+    artifact_id: UUID
+    build_attempt_id: UUID
+    build_logic_id: UUID
+    fixing_set_id: UUID
+    fixing_count: int
+    parent_artifact_id: UUID | None
+    annual_spread: str | None
+    nodes: list[DiscountNode | CreditNode]
+    inputs: list[QuoteInput]
+
+
+class MarketDetail(StoredDetail):
+    market_id: UUID
+    state: Literal[
+        "DRAFT",
+        "BUILDING",
+        "BUILD_FAILED",
+        "QA_PENDING",
+        "QA_FAILED",
+        "LOCKED",
+        "DISCARDED",
+    ]
+    market_date: date
+    scope: str
+    revision: int
+    observation_cutoff: datetime
+    ref_id: UUID
+    build_setting_id: UUID
+    qa_id: UUID | None
+    locked_at: datetime | None
+    stopped_at: datetime | None
+    stop_reason: str | None
+    successor_market_id: UUID | None
+    components: list[MissingComponent | BuiltComponent]
+    quotes: list[QuoteInput]
+    build_attempts: list[dict]
+    qa_runs: list[dict]
+    actions: list[Action]
+    history: list[Event]
+    job_ids: list[UUID]

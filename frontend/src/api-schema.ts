@@ -698,6 +698,31 @@ export interface components {
             /** Check No */
             check_no: number;
         };
+        /** Action */
+        Action: {
+            /** Name */
+            name: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Reason Code */
+            reason_code: string | null;
+            /** Message */
+            message: string;
+        };
+        /** Attempt */
+        Attempt: {
+            /**
+             * Attempt Id
+             * Format: uuid
+             */
+            attempt_id: string;
+            /** Attempt No */
+            attempt_no: number;
+            /** Reason */
+            reason: string | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** Body_createImport */
         Body_createImport: {
             /** File */
@@ -739,6 +764,48 @@ export interface components {
             /** Component Keys */
             component_keys: ("JPY_DISCOUNT" | "ISSUER_Z")[];
         };
+        /** BuiltComponent */
+        BuiltComponent: {
+            /** Component Key */
+            component_key: string;
+            /**
+             * State
+             * @constant
+             */
+            state: "BUILT";
+            /**
+             * Artifact Id
+             * Format: uuid
+             */
+            artifact_id: string;
+            /**
+             * Build Attempt Id
+             * Format: uuid
+             */
+            build_attempt_id: string;
+            /**
+             * Build Logic Id
+             * Format: uuid
+             */
+            build_logic_id: string;
+            /**
+             * Fixing Set Id
+             * Format: uuid
+             */
+            fixing_set_id: string;
+            /** Fixing Count */
+            fixing_count: number;
+            /** Parent Artifact Id */
+            parent_artifact_id: string | null;
+            /** Annual Spread */
+            annual_spread: string | null;
+            /** Nodes */
+            nodes: (components["schemas"]["DiscountNode"] | components["schemas"]["CreditNode"])[];
+            /** Inputs */
+            inputs: components["schemas"]["QuoteInput"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** Cancel */
         Cancel: {
             /** Reason */
@@ -776,6 +843,102 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** Conflict */
+        Conflict: {
+            /** Current State */
+            current_state: string;
+            /** Current Revision */
+            current_revision?: number | null;
+            /** Current Draft Token */
+            current_draft_token?: string | null;
+        };
+        /** ContextDetail */
+        ContextDetail: {
+            /**
+             * Context Id
+             * Format: uuid
+             */
+            context_id: string;
+            /**
+             * Trade Set Id
+             * Format: uuid
+             */
+            trade_set_id: string;
+            /** Members */
+            members: components["schemas"]["ContextMember"][];
+            /**
+             * Valuation Date
+             * Format: date
+             */
+            valuation_date: string;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /**
+             * Market Id
+             * Format: uuid
+             */
+            market_id: string;
+            /**
+             * Market Cutoff
+             * Format: date-time
+             */
+            market_cutoff: string;
+            /**
+             * Pricing Setting Id
+             * Format: uuid
+             */
+            pricing_setting_id: string;
+            /**
+             * Execution Setting Id
+             * Format: uuid
+             */
+            execution_setting_id: string;
+            /**
+             * Build Setting Id
+             * Format: uuid
+             */
+            build_setting_id: string;
+            /**
+             * Fixing Set Id
+             * Format: uuid
+             */
+            fixing_set_id: string;
+            /** Fixing Count */
+            fixing_count: number;
+            /**
+             * Eval Logic Id
+             * Format: uuid
+             */
+            eval_logic_id: string;
+            /** Report Ccy */
+            report_ccy: string | null;
+            /** Requested */
+            requested: {
+                [key: string]: unknown;
+            };
+            /** Submitted Job Id */
+            submitted_job_id: string | null;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ContextMember */
+        ContextMember: {
+            /**
+             * Trade Id
+             * Format: uuid
+             */
+            trade_id: string;
+            /**
+             * Trade Version Id
+             * Format: uuid
+             */
+            trade_version_id: string;
+            /** Collateral Ccy */
+            collateral_ccy: string;
+        };
         /** Coverage */
         Coverage: {
             /** Success */
@@ -790,6 +953,16 @@ export interface components {
              */
             unit: "TRADE";
         };
+        /** CreditNode */
+        CreditNode: {
+            /**
+             * Node Date
+             * Format: date
+             */
+            node_date: string;
+            /** Adjusted Df */
+            adjusted_df: number;
+        };
         /** Decision */
         Decision: {
             /**
@@ -799,6 +972,16 @@ export interface components {
             draft_token: string;
             /** Reason */
             reason: string;
+        };
+        /** DiscountNode */
+        DiscountNode: {
+            /**
+             * Node Date
+             * Format: date
+             */
+            node_date: string;
+            /** Df */
+            df: number;
         };
         /** EditTrade */
         EditTrade: {
@@ -845,22 +1028,87 @@ export interface components {
             /** Message */
             message: string;
             /** Issues */
-            issues: {
-                [key: string]: unknown;
-            }[];
+            issues: components["schemas"]["Issue"][];
             /** Job Id */
             job_id: string | null;
             /** Status */
             status: "REJECTED" | null;
-            /** Conflict */
-            conflict?: {
-                [key: string]: unknown;
-            } | null;
+            conflict?: components["schemas"]["Conflict"] | null;
+        };
+        /** Event */
+        Event: {
+            /** Event */
+            event: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** Issue */
+        Issue: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+            /** Field */
+            field?: string | null;
+        };
+        /** JobDetail */
+        JobDetail: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Context Id
+             * Format: uuid
+             */
+            context_id: string;
+            /** Source Job Id */
+            source_job_id: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "RECEIVED" | "VALIDATING" | "REJECTED" | "QUEUED" | "RUNNING" | "CANCEL_REQUESTED" | "CANCELLED" | "FAILED" | "COMPLETED_WITH_ERRORS" | "COMPLETED";
+            /**
+             * Market Id
+             * Format: uuid
+             */
+            market_id: string;
+            /** Stop Reason */
+            stop_reason: string | null;
+            /**
+             * Logic Id
+             * Format: uuid
+             */
+            logic_id: string;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Requested At
+             * Format: date-time
+             */
+            requested_at: string;
+            progress: components["schemas"]["Progress"];
+            coverage: components["schemas"]["Coverage"];
+            /** Attempts */
+            attempts: components["schemas"]["Attempt"][];
+            /** Actions */
+            actions: components["schemas"]["Action"][];
+            /** History */
+            history: components["schemas"]["Event"][];
+        } & {
+            [key: string]: unknown;
         };
         /** JobReceipt */
         JobReceipt: {
@@ -894,6 +1142,91 @@ export interface components {
              */
             qa_id: string;
         };
+        /** LogicVersion */
+        LogicVersion: {
+            /**
+             * Logic Id
+             * Format: uuid
+             */
+            logic_id: string;
+            /** Version */
+            version: string;
+            /** Git Sha */
+            git_sha: string;
+            /** Dirty */
+            dirty: boolean;
+            /** Artifact Sha256 */
+            artifact_sha256: string;
+            /** Lock Sha256 */
+            lock_sha256: string;
+        };
+        /** MarketDetail */
+        MarketDetail: {
+            /**
+             * Market Id
+             * Format: uuid
+             */
+            market_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "DRAFT" | "BUILDING" | "BUILD_FAILED" | "QA_PENDING" | "QA_FAILED" | "LOCKED" | "DISCARDED";
+            /**
+             * Market Date
+             * Format: date
+             */
+            market_date: string;
+            /** Scope */
+            scope: string;
+            /** Revision */
+            revision: number;
+            /**
+             * Observation Cutoff
+             * Format: date-time
+             */
+            observation_cutoff: string;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /**
+             * Build Setting Id
+             * Format: uuid
+             */
+            build_setting_id: string;
+            /** Qa Id */
+            qa_id: string | null;
+            /** Locked At */
+            locked_at: string | null;
+            /** Stopped At */
+            stopped_at: string | null;
+            /** Stop Reason */
+            stop_reason: string | null;
+            /** Successor Market Id */
+            successor_market_id: string | null;
+            /** Components */
+            components: (components["schemas"]["MissingComponent"] | components["schemas"]["BuiltComponent"])[];
+            /** Quotes */
+            quotes: components["schemas"]["QuoteInput"][];
+            /** Build Attempts */
+            build_attempts: {
+                [key: string]: unknown;
+            }[];
+            /** Qa Runs */
+            qa_runs: {
+                [key: string]: unknown;
+            }[];
+            /** Actions */
+            actions: components["schemas"]["Action"][];
+            /** History */
+            history: components["schemas"]["Event"][];
+            /** Job Ids */
+            job_ids: string[];
+        } & {
+            [key: string]: unknown;
+        };
         /** MarketSelection */
         MarketSelection: {
             /**
@@ -905,6 +1238,18 @@ export interface components {
             scope?: string | null;
             /** Market Id */
             market_id?: string | null;
+        };
+        /** MissingComponent */
+        MissingComponent: {
+            /** Component Key */
+            component_key: string;
+            /**
+             * State
+             * @constant
+             */
+            state: "MISSING";
+            /** Artifact Id */
+            artifact_id: null;
         };
         /** NewMarket */
         NewMarket: {
@@ -977,6 +1322,13 @@ export interface components {
              * @constant
              */
             product: "DISCOUNT_BOND";
+        };
+        /** Progress */
+        Progress: {
+            /** Completed */
+            completed: number;
+            /** Target */
+            target: number;
         };
         /** PvInput */
         PvInput: {
@@ -1110,6 +1462,33 @@ export interface components {
             /** Previous Decision Id */
             previous_decision_id?: string | null;
         };
+        /** QuoteInput */
+        QuoteInput: {
+            /** Quote Key */
+            quote_key: string;
+            /**
+             * Quote Version Id
+             * Format: uuid
+             */
+            quote_version_id: string;
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /** Row No */
+            row_no: number;
+            /** Raw Value */
+            raw_value: string;
+            /** Raw Unit */
+            raw_unit: string;
+            /** Raw Line */
+            raw_line: string;
+            /** Normalized Value */
+            normalized_value: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** RefInput */
         RefInput: {
             /**
@@ -1132,6 +1511,64 @@ export interface components {
             };
             /** Reason */
             reason: string;
+        };
+        /** ReferenceDetail */
+        ReferenceDetail: {
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /** Set Key */
+            set_key: string;
+            /** Version No */
+            version_no: number;
+            /** State */
+            state: string;
+            /** Rules */
+            rules: {
+                [key: string]: unknown;
+            };
+            /** Scopes */
+            scopes: components["schemas"]["ReferenceScope"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** ReferencePage */
+        ReferencePage: {
+            /** Items */
+            items: components["schemas"]["ReferenceVersion"][];
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Total */
+            total: number;
+        };
+        /** ReferenceScope */
+        ReferenceScope: {
+            /** Scope */
+            scope: string;
+        };
+        /** ReferenceVersion */
+        ReferenceVersion: {
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /** Set Key */
+            set_key: string;
+            /** Version No */
+            version_no: number;
+            /** State */
+            state: string;
+            /** Rules */
+            rules: {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
         /** Replacement */
         Replacement: {
@@ -1192,6 +1629,45 @@ export interface components {
              */
             context_id: string;
         };
+        /** TradeVersion */
+        TradeVersion: {
+            /**
+             * Trade Id
+             * Format: uuid
+             */
+            trade_id: string;
+            /**
+             * Trade Version Id
+             * Format: uuid
+             */
+            trade_version_id: string;
+            /**
+             * Version State
+             * @enum {string}
+             */
+            version_state: "DRAFT" | "COMMITTED" | "SUPERSEDED" | "DISCARDED";
+            /** Contract State */
+            contract_state: ("ACTIVE" | "CANCELLED") | null;
+            /** Ref Id */
+            ref_id: string | null;
+            /** Committed At */
+            committed_at: string | null;
+            /**
+             * Draft Token
+             * Format: uuid
+             */
+            draft_token: string;
+            /** Payments */
+            payments: {
+                [key: string]: unknown;
+            }[];
+            /** History */
+            history: components["schemas"]["Event"][];
+            /** Job Ids */
+            job_ids: string[];
+        } & {
+            [key: string]: unknown;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -1251,7 +1727,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReferencePage"];
                 };
             };
             /** @description Validation Error */
@@ -1315,7 +1791,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ReferenceDetail"];
                 };
             };
             /** @description Validation Error */
@@ -1566,7 +2042,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["LogicVersion"];
                 };
             };
             /** @description Validation Error */
@@ -1639,7 +2115,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TradeVersion"];
                 };
             };
             /** @description Validation Error */
@@ -1671,7 +2147,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TradeVersion"];
                 };
             };
             /** @description Validation Error */
@@ -1707,7 +2183,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TradeVersion"];
                 };
             };
             /** @description Validation Error */
@@ -1739,7 +2215,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TradeVersion"];
                 };
             };
             /** @description Validation Error */
@@ -1775,7 +2251,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TradeVersion"];
                 };
             };
             /** @description Validation Error */
@@ -1811,7 +2287,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TradeVersion"];
                 };
             };
             /** @description Validation Error */
@@ -2016,7 +2492,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2047,7 +2523,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2082,7 +2558,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2254,7 +2730,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2289,7 +2765,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2324,7 +2800,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2359,7 +2835,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2394,7 +2870,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["MarketDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2427,7 +2903,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ContextDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2458,7 +2934,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ContextDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2629,7 +3105,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobDetail"];
                 };
             };
             /** @description Validation Error */
@@ -2664,7 +3140,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobDetail"];
                 };
             };
             /** @description Validation Error */

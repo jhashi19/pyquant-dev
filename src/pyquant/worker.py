@@ -32,6 +32,15 @@ def claim(c, worker):
     ).fetchone()
     if not run:
         return None
+    expected = one(
+        c,
+        """SELECT l.version,l.git_sha,l.dirty,l.artifact_sha256,l.lock_sha256
+        FROM worker_runtime w JOIN logic_version l USING(logic_id) WHERE w.worker_id=%s""",
+        (worker,),
+    )
+    measured = worker_identity()
+    if any(measured[key] != value for key, value in expected.items()):
+        raise RuntimeError("Worker identity differs from its registered logic version")
     id = run["run_id"]
     n = run["attempt_no"] + 1
     a = one(

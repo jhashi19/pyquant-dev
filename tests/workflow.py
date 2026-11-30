@@ -12,6 +12,15 @@ DAY = "2025-04-15"
 KEYS = [markets.BASE, markets.CREDIT]
 
 
+TEST_IDENTITY = dict(
+    version="0.1.0",
+    git_sha="1" * 40,
+    dirty=False,
+    artifact_sha256="a" * 64,
+    lock_sha256="b" * 64,
+)
+
+
 def at(time):
     return f"{DAY}T{time}:00+09:00"
 
@@ -26,16 +35,7 @@ class Workflow:
         self.client, self.clock, self.seed = client, clock, seed
         self.workers = {}
         with db.session() as c:
-            self.logic = register_logic(
-                c,
-                dict(
-                    version="0.1.0",
-                    git_sha="1" * 40,
-                    dirty=False,
-                    artifact_sha256="a" * 64,
-                    lock_sha256="b" * 64,
-                ),
-            )
+            self.logic = register_logic(c, TEST_IDENTITY)
             for role in worker.KINDS:
                 self.workers[role] = uuid4()
                 worker.register(c, self.workers[role], role, self.logic)
@@ -133,7 +133,8 @@ class Workflow:
 
 
 @pytest.fixture
-def flow(client, database, seed):
+def flow(client, database, seed, monkeypatch):
+    monkeypatch.setattr(worker, "worker_identity", lambda: TEST_IDENTITY.copy())
     return Workflow(client, database, seed)
 
 

@@ -28,6 +28,8 @@ scripts/run-local
 
 起動スクリプトはDBに番号順のSQLマイグレーションを適用し、API、取込・構築・評価ワーカー各1つ、UIを起動する。Ctrl+Cで終了できる。再起動時は同じ `PYQUANT_WHEEL` と `PYQUANT_DSN` を指定する。既存データを保持したまま再起動できる。APIポートは `PYQUANT_API_PORT`、UIポートは `PYQUANT_UI_PORT` で指定できる。
 
+旧版で送信済みの取引下書きPATCHは、更新後に同じ操作IDを再送すると409になる。旧版の受付記録では項目の省略と明示的な `null` を区別できないため、取引版を再取得し、未反映の変更があれば新しい操作として保存する。
+
 別のターミナルで、起動した環境のAPIに初期参照版R1と設定版B1・P1・E1を投入する。コマンドは各版のIDを出力し、再送しても同じ版を返す。
 
 ```bash
@@ -55,6 +57,14 @@ npm run generate:api --prefix frontend
 npm run build --prefix frontend
 ```
 
+WSLでChromiumの起動が `libasound.so.2` の不足だけで失敗する場合、Ubuntu 26.04では `sudo apt install libasound2t64` で補える。管理者権限のないレビュー環境では、次のように同じライブラリを一時展開し、pytestの子プロセスに渡して試験できる。
+
+```bash
+browser_libs=$(mktemp -d)
+(cd "$browser_libs" && apt-get download libasound2t64 && dpkg-deb -x libasound2t64_*.deb .)
+LD_LIBRARY_PATH="$browser_libs/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" .venv/bin/python -m pytest -q
+```
+
 pytestは一時ディレクトリ内に専用のPostgreSQL 18クラスタを起動し、試験ごとに空DBを作る。数値回帰、API・ワーカー結合、別DBへのdump/restore、Playwrightによる登録から訂正・再実行までの実ブラウザ試験を含む。Playwrightは空きポートのAPI・UIと実際のwheelに一致する3ワーカーを使用する。API・各ワーカーの接続プール上限は4。OpenAPI型を再生成した後、確認対象のコミットでは `git diff --exit-code -- frontend/src/api-schema.ts` が成功する。
 
 ## 保存と復元
@@ -65,8 +75,15 @@ pytestは一時ディレクトリ内に専用のPostgreSQL 18クラスタを起�
 /usr/lib/postgresql/18/bin/pg_dump -Fc -f /tmp/pyquant-ui.dump "$PYQUANT_DSN"
 export PYQUANT_DSN='host=127.0.0.1 port=5432 dbname=pyquant_restore_01 user=pyquant_restore_01'
 /usr/lib/postgresql/18/bin/pg_restore --no-owner --no-acl --single-transaction --exit-on-error -d "$PYQUANT_DSN" /tmp/pyquant-ui.dump
-PYTHONPATH=src .venv/bin/python -m pyquant.cli prepare-restored-db
-PYQUANT_API_PORT=8003 PYQUANT_UI_PORT=5176 scripts/run-local
+# PYQUANT_WHEEL はバックアップ時に保存したwheelの絶対パス
+python -m venv dist/restore-venv
+export PYQUANT_PYTHON="$PWD/dist/restore-venv/bin/python"
+"$PYQUANT_PYTHON" -m pip install --require-hashes -r "$(dirname "$PYQUANT_WHEEL")/requirements.lock"
+"$PYQUANT_PYTHON" -m pip install --no-deps "$PYQUANT_WHEEL"
+"$PYQUANT_PYTHON" -I -m pyquant.cli prepare-restored-db
+PYQUANT_API_PORT=8003 PYQUANT_UI_PORT=5176 scripts/run-local --installed
 ```
+
+`--installed` はPythonの隔離モードで導入済みwheelのAPI・マイグレーション・ワーカーを起動する。UIは起動した作業ツリーのものを使うため、版情報画面でUIとAPIそれぞれのSHAを確認できる。
 
 復元準備はコピー元ワーカーの生存登録を失効させ、残っていた古いリースを回収する。履歴には元の試行と計算ロジック版が残る。復元用の作業ツリー、インストール済み依存版、保管wheel、依存ロックを照合したワーカーで再実行する。利用可能な評価版が一致しないときも、復元した元ジョブのPVと入力版は参照できる。

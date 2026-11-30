@@ -1,3 +1,4 @@
+import type { Reply } from "./common";
 import { useEffect, useState } from "react";
 import {
   api,
@@ -122,14 +123,14 @@ export function TradeForm() {
     [why, setWhy] = useState(""),
     [payments, setPayments] = useState<Row[]>([]),
     [issue, setIssue] = useState(""),
-    [latest, setLatest] = useState<Row | null>(null),
+    [latest, setLatest] = useState<Reply<"getTradeVersion"> | null>(null),
     [busy, setBusy] = useState(false);
   const refs =
     useLoad("/reference-sets").data?.items.filter(
       (r: Row) => r.state === "PUBLISHED",
     ) || [];
   const ref = refs.find((r: Row) => r.ref_id === f.ref_id) || refs[0];
-  function fill(r: Row) {
+  function fill(r: Reply<"getTradeVersion">) {
     setT(r);
     setF(
       Object.fromEntries(
@@ -142,7 +143,7 @@ export function TradeForm() {
   }
   useEffect(() => {
     if (!fresh)
-      api(path)
+      api<Reply<"getTradeVersion">>(path)
         .then(fill)
         .catch((e) => setErr(e.message));
   }, [path, fresh]);
@@ -186,7 +187,7 @@ export function TradeForm() {
       if (ex.info?.conflict) {
         setPayments([]);
         try {
-          setLatest(await api(path));
+          setLatest(await api<Reply<"getTradeVersion">>(path));
         } catch {
           setErr("取引版の再読込が必要です");
         }

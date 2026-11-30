@@ -296,3 +296,74 @@ def test_infrastructure_failure_retry_and_cancel_recovery(flow, baseline, monkey
     worker.recover()
     j = f.get("/jobs/" + jid)
     assert j["status"] == "CANCELLED" and len(j["attempts"]) == 1
+
+
+def test_trade_list_resolves_one_version_then_filters(flow, baseline):
+    f = flow
+    t, _, _ = baseline
+    first = t["trade_version_id"]
+    with db.session() as c:
+        with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+            c.execute(
+                "UPDATE trade_version SET version_state='SUPERSEDED',notional=1 WHERE trade_version_id=%s",
+                (first,),
+            )
+        c.execute(
+            "UPDATE trade_version SET version_state='SUPERSEDED' WHERE trade_version_id=%s",
+            (first,),
+        )
+        version = db.one(
+            c,
+            """INSERT INTO trade_version SELECT (jsonb_populate_record(NULL::trade_version,
+            to_jsonb(v)||jsonb_build_object('trade_version_id',gen_random_uuid(),'version_no',2,
+            'version_state','COMMITTED','book_key','SYN-BOOK-2','committed_at','2025-04-16T17:00:00+09:00'))).*
+            FROM trade_version v WHERE trade_version_id=%s RETURNING trade_version_id""",
+            (first,),
+        )["trade_version_id"]
+        c.execute(
+            """INSERT INTO trade_effective_slice VALUES
+            (%s,%s,%s,tstzrange('2025-04-10T00:00:00+09:00','2025-04-12T00:00:00+09:00','[)')),
+            (%s,%s,%s,tstzrange('2025-04-12T00:00:00+09:00',NULL,'[)'))""",
+            (version, t["trade_id"], first, version, t["trade_id"], version),
+        )
+
+    def items(**params):
+        return f.client.get("/api/v1/trades", params=params).json()["items"]
+
+    assert [v["version_no"] for v in items()] == [2]
+    later = "2025-04-16T17:00:00+09:00"
+    assert [
+        v["version_no"]
+        for v in items(record_cutoff=at("16:00"), business_at=at("16:00"))
+    ] == [1]
+    assert [
+        v["version_no"] for v in items(record_cutoff=later, business_at=at("16:00"))
+    ] == [2]
+    assert [
+        v["version_no"]
+        for v in items(record_cutoff=later, business_at="2025-04-11T12:00:00+09:00")
+    ] == [1]
+    assert not items(
+        record_cutoff=later, business_at=at("16:00"), book_key="SYN-BOOK-1"
+    )
+
+
+def test_publication_constraint_and_identity_recheck(flow, baseline, monkeypatch):
+    f = flow
+    ctx = f.post("/contexts/pv", f.inputs(baseline[0]["trade_id"]))
+    job = f.post("/jobs/pv", {"context_id": ctx["context_id"]}, 202)["job_id"]
+    identity = worker.worker_identity()
+    with db.session() as c:
+        for state in ("COMPLETED", "COMPLETED_WITH_ERRORS"):
+            with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+                c.execute("UPDATE run SET status=%s WHERE run_id=%s", (state, job))
+        for field in ("artifact_sha256", "lock_sha256", "git_sha"):
+            monkeypatch.setattr(
+                worker,
+                "worker_identity",
+                lambda: {**identity, field: "0" * len(identity[field])},
+            )
+            with pytest.raises(RuntimeError, match="registered logic"):
+                worker.claim(c, f.workers["EVAL"])
+    assert f.get("/jobs/" + job)["status"] == "QUEUED"
+    assert not f.get("/jobs/" + job)["attempts"]

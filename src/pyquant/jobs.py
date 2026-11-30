@@ -7,7 +7,13 @@ from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field
 
-from .contracts import JobReceipt, PvResults, submission_responses
+from .contracts import (
+    ContextDetail,
+    JobDetail,
+    JobReceipt,
+    PvResults,
+    submission_responses,
+)
 from .db import (
     Problem,
     action,
@@ -83,7 +89,7 @@ def context_detail(c, id):
     }
 
 
-@router.post("/contexts/pv", operation_id="confirmPv")
+@router.post("/contexts/pv", operation_id="confirmPv", response_model=ContextDetail)
 def confirm(request: Request, body: PvInput):
     def resolve(c):
         c.execute(
@@ -96,20 +102,27 @@ def confirm(request: Request, body: PvInput):
             raise Problem(
                 "INVALID_MARKET_SELECTION", "市場の範囲または明示版を指定してください"
             )
-        m = c.execute(
-            """SELECT m.* FROM market m JOIN LATERAL(SELECT max(q.observed_at) observed FROM market_quote mq
-         JOIN quote_version q USING(quote_version_id) WHERE mq.market_id=m.market_id) mo ON true
-         WHERE m.state='LOCKED' AND m.stopped_at IS NULL AND m.market_date<=%s AND m.locked_at<=%s AND mo.observed<=%s
-         AND m.scope=coalesce(%s,m.scope) AND m.market_id=coalesce(%s,m.market_id)
-         ORDER BY m.market_date DESC,mo.observed DESC,m.locked_at DESC,m.market_id DESC LIMIT 1""",
-            (
-                body.valuation_date,
-                body.market_cutoff,
-                body.market_cutoff,
-                selected.scope,
-                selected.market_id if selected.mode == "EXPLICIT" else None,
-            ),
-        ).fetchone()
+        if selected.mode == "EXPLICIT":
+            m = c.execute(
+                """SELECT * FROM market WHERE market_id=%s AND state='LOCKED'
+                AND stopped_at IS NULL AND market_date<=%s""",
+                (selected.market_id, body.valuation_date),
+            ).fetchone()
+        else:
+            m = c.execute(
+                """SELECT m.* FROM market m JOIN LATERAL (
+                SELECT max(q.observed_at) observed FROM market_quote mq JOIN quote_version q USING(quote_version_id)
+                WHERE mq.market_id=m.market_id) mo ON true
+                WHERE m.state='LOCKED' AND m.stopped_at IS NULL AND m.market_date<=%s AND m.scope=%s
+                  AND m.locked_at<=%s AND mo.observed<=%s
+                ORDER BY m.market_date DESC,mo.observed DESC,m.locked_at DESC,m.market_id DESC LIMIT 1""",
+                (
+                    body.valuation_date,
+                    selected.scope,
+                    body.market_cutoff,
+                    body.market_cutoff,
+                ),
+            ).fetchone()
         if not m:
             raise Problem(
                 "NO_ELIGIBLE_MARKET",
@@ -137,10 +150,8 @@ def confirm(request: Request, body: PvInput):
         members = []
         for tid in sorted(set(body.trade_ids)):
             t = c.execute(
-                """SELECT tv.* FROM trade_version v JOIN trade_effective_slice s ON s.record_version_id=v.trade_version_id
-              JOIN trade_version tv ON tv.trade_version_id=s.terms_version_id WHERE v.trade_version_id=(SELECT trade_version_id FROM trade_version WHERE trade_id=%s AND committed_at<=%s ORDER BY committed_at DESC,version_no DESC LIMIT 1)
-              AND s.valid_range @> %s::timestamptz ORDER BY v.committed_at DESC,v.version_no DESC LIMIT 1""",
-                (tid, body.trade_record_cutoff, body.trade_as_of),
+                "SELECT * FROM trade_terms_at(%s,%s,%s)",
+                (body.trade_as_of, body.trade_record_cutoff, tid),
             ).fetchone()
             if not t:
                 raise Problem(
@@ -211,7 +222,9 @@ def confirm(request: Request, body: PvInput):
     return write(request, body, 200, resolve)
 
 
-@router.get("/contexts/{context_id}", operation_id="getContext")
+@router.get(
+    "/contexts/{context_id}", operation_id="getContext", response_model=ContextDetail
+)
 def get_context(context_id: UUID):
     with session() as c:
         return context_detail(c, context_id)
@@ -371,13 +384,15 @@ def job_detail(c, id):
     }
 
 
-@router.get("/jobs/{job_id}", operation_id="getJob")
+@router.get("/jobs/{job_id}", operation_id="getJob", response_model=JobDetail)
 def get_job(job_id: UUID):
     with session() as c:
         return job_detail(c, job_id)
 
 
-@router.post("/jobs/{job_id}/cancel", operation_id="cancelJob")
+@router.post(
+    "/jobs/{job_id}/cancel", operation_id="cancelJob", response_model=JobDetail
+)
 def cancel(request: Request, job_id: UUID, body: Cancel):
     def save(c):
         r = one(

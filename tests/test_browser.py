@@ -48,73 +48,295 @@ def wait_for(url, process, log):
     raise RuntimeError(f"Server failed to start {url}: {log.read_text()}")
 
 
-@pytest.mark.parametrize("case", ["取引登録、市場の訂正", "入力不備の下書き"])
-def test_browser_workflow(database, seed, wheel_archive, tmp_path, case):
+def environment(wheel_archive):
     api_port, ui_port = port(), port()
-    api = f"http://127.0.0.1:{api_port}"
-    ui = f"http://127.0.0.1:{ui_port}"
-    env = {
+    return {
         **os.environ,
         "PYTHONPATH": str(ROOT / "src"),
         "PYQUANT_WHEEL": str(wheel_archive),
-        "PYQUANT_API_URL": api,
-        "PYQUANT_UI_URL": ui,
+        "PYQUANT_API_PORT": str(api_port),
+        "PYQUANT_UI_PORT": str(ui_port),
+        "PYQUANT_API_URL": f"http://127.0.0.1:{api_port}",
+        "PYQUANT_UI_URL": f"http://127.0.0.1:{ui_port}",
     }
-    cli = ROOT / "frontend/node_modules/.bin"
-    with ExitStack() as stack:
 
-        def start(name, command):
-            log = tmp_path / (name + ".log")
-            return stack.enter_context(service(command, env, log)), log
 
-        proc, log = start(
-            "api",
-            [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "pyquant.app:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                str(api_port),
-            ],
-        )
-        wait_for(api + "/api/v1/system/version", proc, log)
-        proc, log = start(
-            "ui",
-            [
-                cli / "vite",
-                "--config",
-                ROOT / "frontend/vite.config.ts",
-                ROOT / "frontend",
-                "--port",
-                str(ui_port),
-            ],
-        )
-        wait_for(ui, proc, log)
-        for role in ("IMPORT", "BUILD", "EVAL"):
-            start(role, [sys.executable, "-m", "pyquant.cli", "worker", "--role", role])
-        result = subprocess.run(
-            [
-                cli / "playwright",
-                "test",
-                "--grep",
-                case,
-                "--workers=1",
-                "--reporter=line",
-                "--output",
-                tmp_path / "results",
-            ],
+def start_servers(stack, env, tmp_path):
+    def start(name, command, url):
+        log = tmp_path / (name + ".log")
+        process = stack.enter_context(service(command, env, log))
+        wait_for(url, process, log)
+
+    start(
+        "api",
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "pyquant.app:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            env["PYQUANT_API_PORT"],
+        ],
+        env["PYQUANT_API_URL"] + "/api/v1/system/version",
+    )
+    start(
+        "ui",
+        [
+            ROOT / "frontend/node_modules/.bin/vite",
+            "--config",
+            ROOT / "frontend/vite.config.ts",
+            ROOT / "frontend",
+            "--port",
+            env["PYQUANT_UI_PORT"],
+        ],
+        env["PYQUANT_UI_URL"],
+    )
+
+
+def run_browser(case, env, tmp_path, when_ready=None):
+    command = [
+        ROOT / "frontend/node_modules/.bin/playwright",
+        "test",
+        "--grep",
+        case,
+        "--workers=1",
+        "--reporter=line",
+        "--output",
+        tmp_path / "results",
+    ]
+    log = tmp_path / "browser.log"
+    with log.open("w") as output:
+        with subprocess.Popen(
+            command,
             cwd=ROOT / "frontend",
             env=env,
-            capture_output=True,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        ) as browser:
+            try:
+                if when_ready:
+                    deadline = time.monotonic() + 45
+                    while (
+                        browser.poll() is None
+                        and not (tmp_path / "switch-requested").exists()
+                    ):
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Browser did not reach the context")
+                        time.sleep(0.05)
+                    if browser.poll() is None:
+                        when_ready()
+                        (tmp_path / "switch-complete").touch()
+                rc = browser.wait(timeout=160)
+            finally:
+                if browser.poll() is None:
+                    browser.kill()
+    assert rc == 0, (
+        log.read_text()
+        + "\n"
+        + "\n".join(p.read_text()[-1500:] for p in tmp_path.glob("*.log") if p != log)
+    )
+
+
+@pytest.mark.parametrize(
+    "case", ["取引登録、市場の訂正", "入力不備の下書き", "参照締切と明示参照版"]
+)
+def test_browser_workflow(database, seed, wheel_archive, tmp_path, case):
+    env = environment(wheel_archive)
+    with ExitStack() as stack:
+        start_servers(stack, env, tmp_path)
+        for role in ("IMPORT", "BUILD", "EVAL"):
+            stack.enter_context(
+                service(
+                    [sys.executable, "-m", "pyquant.cli", "worker", "--role", role],
+                    env,
+                    tmp_path / (role + ".log"),
+                )
+            )
+        run_browser(case, env, tmp_path)
+
+
+def wait_logic(identity):
+    from pyquant import db
+    from pyquant.version import live_versions
+
+    for _ in range(100):
+        with db.session() as c:
+            live = live_versions(c, "EVAL")
+            if (
+                len(live) == 1
+                and db.one(
+                    c,
+                    "SELECT artifact_sha256 FROM logic_version WHERE logic_id=%s",
+                    (live[0],),
+                )["artifact_sha256"]
+                == identity
+            ):
+                return
+        time.sleep(0.1)
+    raise AssertionError("Expected one matching evaluation worker")
+
+
+def test_worker_switch_in_open_context(flow, baseline, wheel_archive, tmp_path):
+    import hashlib
+    import shutil
+
+    from pyquant import db
+
+    env = environment(wheel_archive)
+    # Repack the same clean source with a different build timestamp to obtain an independently identifiable L2.
+    folder = tmp_path / "l2"
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "build",
+            "--wheel",
+            "--no-isolation",
+            "--outdir",
+            folder,
+        ],
+        cwd=ROOT,
+        env={**os.environ, "SOURCE_DATE_EPOCH": "978307200"},
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    second = next(folder.glob("*.whl"))
+    shutil.copy2(
+        wheel_archive.parent / "requirements.lock", folder / "requirements.lock"
+    )
+    with db.session() as c:
+        c.execute(
+            "UPDATE worker_runtime SET stopped_at=clock_timestamp() WHERE role='EVAL'"
+        )
+    command = [sys.executable, "-m", "pyquant.cli", "worker", "--role", "EVAL"]
+    with ExitStack() as stack:
+        start_servers(stack, env, tmp_path)
+        old = stack.enter_context(service(command, env, tmp_path / "l1.log"))
+        wait_logic(hashlib.sha256(wheel_archive.read_bytes()).hexdigest())
+        ctx = flow.post("/contexts/pv", flow.inputs(baseline[0]["trade_id"]))
+
+        def switch():
+            old.terminate()
+            old.wait(timeout=8)
+            stack.enter_context(
+                service(
+                    command, {**env, "PYQUANT_WHEEL": str(second)}, tmp_path / "l2.log"
+                )
+            )
+            wait_logic(hashlib.sha256(second.read_bytes()).hexdigest())
+
+        run_browser(
+            "評価版切替",
+            {
+                **env,
+                "PYQUANT_TEST_CONTEXT": ctx["context_id"],
+                "PYQUANT_SWITCH_DIR": str(tmp_path),
+            },
+            tmp_path,
+            switch,
+        )
+
+
+def test_browser_replay_after_restore(
+    flow, baseline, pgserver, wheel_archive, tmp_path, monkeypatch
+):
+    import shutil
+    import sysconfig
+    from uuid import uuid4
+
+    from helpers import restore_database
+
+    from pyquant import db, worker
+    from pyquant.version import register_logic, worker_identity
+
+    monkeypatch.setenv("PYQUANT_WHEEL", str(wheel_archive))
+    monkeypatch.setattr(worker, "worker_identity", worker_identity)
+    identity = worker_identity()
+    with db.session() as c:
+        c.execute(
+            "UPDATE worker_runtime SET stopped_at=clock_timestamp() WHERE role='EVAL'"
+        )
+        flow.workers["EVAL"] = uuid4()
+        worker.register(c, flow.workers["EVAL"], "EVAL", register_logic(c, identity))
+    ctx = flow.post("/contexts/pv", flow.inputs(baseline[0]["trade_id"]))
+    job_id = flow.post("/jobs/pv", {"context_id": ctx["context_id"]}, 202)["job_id"]
+    flow.tick("EVAL")
+    restore_database(pgserver, tmp_path, monkeypatch)
+    env = {
+        **environment(wheel_archive),
+        "PYQUANT_TEST_JOB": job_id,
+        "PYQUANT_TEST_LOGIC": ctx["eval_logic_id"],
+    }
+    with ExitStack() as stack:
+        start_servers(stack, env, tmp_path)
+        run_browser("復元直後", env, tmp_path)
+
+    venv = tmp_path / "archive-venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True)
+    python = venv / "bin/python"
+    # Share the suite's locked third-party dependencies, install the application only from the archived wheel.
+    site = Path(
+        subprocess.check_output(
+            [
+                python,
+                "-I",
+                "-c",
+                "import sysconfig;print(sysconfig.get_path('purelib'))",
+            ],
             text=True,
-            timeout=160,
-        )
-        assert result.returncode == 0, (
-            result.stdout
-            + result.stderr
-            + "\n"
-            + "\n".join(p.read_text()[-2400:] for p in tmp_path.glob("*.log"))
-        )
+        ).strip()
+    )
+    (site / "dependencies.pth").write_text(sysconfig.get_path("purelib") + "\n")
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "--python",
+            python,
+            "install",
+            "--no-index",
+            "--no-deps",
+            "--force-reinstall",
+            wheel_archive,
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    # An unrelated checkout should supply only the UI and launcher; its Python source must never be loaded.
+    checkout = tmp_path / "other-checkout"
+    subprocess.run(["git", "init", "-q", checkout], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "UI checkout",
+        ],
+        cwd=checkout,
+        check=True,
+    )
+    (checkout / "scripts").mkdir()
+    launcher = checkout / "scripts/run-local"
+    shutil.copy2(ROOT / "scripts/run-local", launcher)
+    (checkout / "frontend").symlink_to(ROOT / "frontend", target_is_directory=True)
+    package = checkout / "src/pyquant"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        "raise RuntimeError('checkout shadowed installed wheel')\n"
+    )
+    env.update(PYQUANT_PYTHON=str(python), PYTHONPATH=str(checkout / "src"))
+    log = tmp_path / "installed-launcher.log"
+    with service([launcher, "--installed"], env, log) as process:
+        wait_for(env["PYQUANT_API_URL"] + "/api/v1/system/version", process, log)
+        wait_for(env["PYQUANT_UI_URL"], process, log)
+        wait_logic(identity["artifact_sha256"])
+        run_browser("保管wheel配備後", env, tmp_path)

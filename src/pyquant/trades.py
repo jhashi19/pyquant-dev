@@ -7,6 +7,7 @@ from fastapi import APIRouter, Request
 from psycopg import sql
 from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
 
+from .contracts import TradeVersion
 from .db import (
     Problem,
     audit,
@@ -151,7 +152,9 @@ def contract(c, t):
     ]
 
 
-@router.post("/trades", operation_id="createTrade", status_code=201)
+@router.post(
+    "/trades", operation_id="createTrade", response_model=TradeVersion, status_code=201
+)
 def create_trade(request: Request, body: NewTrade):
     def create(c):
         values = body.model_dump()
@@ -173,13 +176,13 @@ def create_trade(request: Request, body: NewTrade):
 PATH = "/trades/{trade_id}/versions/{version_id}"
 
 
-@router.get(PATH, operation_id="getTradeVersion")
+@router.get(PATH, operation_id="getTradeVersion", response_model=TradeVersion)
 def get_trade(trade_id: UUID, version_id: UUID):
     with session() as c:
         return encoded(trade_detail(c, trade_id, version_id))
 
 
-@router.patch(PATH, operation_id="updateTradeDraft")
+@router.patch(PATH, operation_id="updateTradeDraft", response_model=TradeVersion)
 def edit_trade(request: Request, trade_id: UUID, version_id: UUID, body: EditTrade):
     def edit(c):
         draft(c, trade_id, version_id, body.draft_token)
@@ -195,10 +198,14 @@ def edit_trade(request: Request, trade_id: UUID, version_id: UUID, body: EditTra
         audit(c, version_id, "UPDATED")
         return trade_detail(c, trade_id, version_id)
 
-    return write(request, body, 200, edit)
+    # Earlier receipts expanded omitted fields to null. A new envelope prevents an
+    # ambiguous pre-migration receipt from being mistaken for an exact retry.
+    return write(request, {"patch": body.model_dump(exclude_unset=True)}, 200, edit)
 
 
-@router.post(PATH + "/preview", operation_id="previewTrade")
+@router.post(
+    PATH + "/preview", operation_id="previewTrade", response_model=TradeVersion
+)
 def preview(trade_id: UUID, version_id: UUID):
     with session() as c:
         t = draft(c, trade_id, version_id)
@@ -240,14 +247,16 @@ def finish(c, id, vid, body, commit):
     return trade_detail(c, id, vid)
 
 
-@router.post(PATH + "/commit", operation_id="commitTrade")
+@router.post(PATH + "/commit", operation_id="commitTrade", response_model=TradeVersion)
 def commit_trade(request: Request, trade_id: UUID, version_id: UUID, body: Decision):
     return write(
         request, body, 200, lambda c: finish(c, trade_id, version_id, body, True)
     )
 
 
-@router.post(PATH + "/discard", operation_id="discardTrade")
+@router.post(
+    PATH + "/discard", operation_id="discardTrade", response_model=TradeVersion
+)
 def discard_trade(request: Request, trade_id: UUID, version_id: UUID, body: Decision):
     return write(
         request, body, 200, lambda c: finish(c, trade_id, version_id, body, False)
@@ -268,6 +277,18 @@ def list_trades(
     page_number: int = 1,
 ):
     where, params = [], []
+    if business_at or record_cutoff:
+        source = sql.SQL("trade_terms_at(%s,%s)")
+        stamp = now()
+        params.extend((business_at or stamp, record_cutoff or stamp))
+    else:
+        # Pick the latest live version, or the last discarded version if it is all that exists.
+        # A version-state search can explicitly select a draft or the current committed terms.
+        source = sql.SQL("""(SELECT DISTINCT ON (trade_id) * FROM trade_version
+            WHERE version_state=coalesce(%s,version_state)
+            ORDER BY trade_id,(version_state='DISCARDED'),version_no DESC) AS displayed""")
+        params.append(version_state)
+
     for key, val in (
         ("book_key", book_key),
         ("product", product),
@@ -277,9 +298,6 @@ def list_trades(
         if val:
             where.append(sql.SQL("{}=%s").format(sql.Identifier(key)))
             params.append(val)
-    if business_at or record_cutoff:
-        where.append(sql.SQL("effective_from<=%s AND committed_at<=%s"))
-        params.extend((business_at or now(), record_cutoff or now()))
     if contract_state:
         if contract_state != "ACTIVE":
             return page([], page_number, page_size)
@@ -295,8 +313,9 @@ def list_trades(
     ):
         raise Problem("INVALID_SORT", "取引の並び順が不正です")
     query = sql.SQL(
-        "SELECT *, CASE WHEN committed_at IS NOT NULL THEN 'ACTIVE' END AS contract_state FROM trade_version WHERE {} ORDER BY {} {} NULLS LAST,trade_id"
+        "SELECT *, CASE WHEN committed_at IS NOT NULL THEN 'ACTIVE' END AS contract_state FROM {} WHERE {} ORDER BY {} {} NULLS LAST,trade_id"
     ).format(
+        source,
         sql.SQL(" AND ").join(where) if where else sql.SQL("true"),
         sql.Identifier(field),
         sql.SQL("DESC" if sort.startswith("-") else "ASC"),

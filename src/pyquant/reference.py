@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Request
 from pydantic import AwareDatetime, BaseModel, Field
 
+from .contracts import LogicVersion, ReferenceDetail, ReferencePage
 from .db import Problem, audit, js, now, one, page, rows, session, write
 from .version import version
 
@@ -74,13 +75,13 @@ def api_version():
     return {**version(), "component": "api"}
 
 
-@router.get("/reference-sets", operation_id="listRefSets")
+@router.get("/reference-sets", operation_id="listRefSets", response_model=ReferencePage)
 def refs(ref_as_of: AwareDatetime | None = None):
     with session() as c:
         if ref_as_of:
             items = rows(
                 c,
-                """SELECT * FROM reference_set WHERE state='PUBLISHED' AND published_at<=%s AND
+                """SELECT * FROM reference_set WHERE state='PUBLISHED' AND set_key='STANDARD' AND published_at<=%s AND
                 valid_from<=%s AND (valid_to IS NULL OR valid_to>%s) ORDER BY published_at DESC,version_no DESC""",
                 (ref_as_of,) * 3,
             )
@@ -89,10 +90,24 @@ def refs(ref_as_of: AwareDatetime | None = None):
         return page(items)
 
 
-@router.get("/reference-sets/{ref_id}", operation_id="getRefSet")
+@router.get(
+    "/reference-sets/{ref_id}", operation_id="getRefSet", response_model=ReferenceDetail
+)
 def ref_detail(ref_id: UUID):
     with session() as c:
-        return get_ref(c, ref_id)
+        detail = get_ref(c, ref_id)
+        # Draft rules stay available verbatim even when their scope list has not passed validation.
+        scopes = detail.get("scopes")
+        detail["scopes"] = (
+            [
+                s
+                for s in scopes
+                if isinstance(s, dict) and isinstance(s.get("scope"), str)
+            ]
+            if isinstance(scopes, list)
+            else []
+        )
+        return detail
 
 
 @router.post("/reference-sets", operation_id="createRefSet", status_code=201)
@@ -261,7 +276,11 @@ def fixing(fixing_set_id: UUID):
         }
 
 
-@router.get("/logic-versions/{logic_id}", operation_id="getLogicVersion")
+@router.get(
+    "/logic-versions/{logic_id}",
+    operation_id="getLogicVersion",
+    response_model=LogicVersion,
+)
 def logic(logic_id: UUID):
     with session() as c:
         return one(c, "SELECT * FROM logic_version WHERE logic_id=%s", (logic_id,))

@@ -1,11 +1,8 @@
 import shutil
-import subprocess
-from pathlib import Path
 from uuid import uuid4
 
-import psycopg
 import pytest
-from psycopg.conninfo import make_conninfo
+from helpers import restore_database
 
 from pyquant import db, worker
 from pyquant.version import register_logic, worker_identity
@@ -17,6 +14,7 @@ def test_archived_worker_restores_original_pv(
     f = flow
     t, _, m = baseline
     monkeypatch.setenv("PYQUANT_WHEEL", str(wheel_archive))
+    monkeypatch.setattr(worker, "worker_identity", worker_identity)
     identity = worker_identity()
     with db.session() as c:
         c.execute(
@@ -33,31 +31,7 @@ def test_archived_worker_restores_original_pv(
     f.tick("EVAL")
     path = "/jobs/" + j
     original = f.get(path + "/pv")
-    pg = Path("/usr/lib/postgresql/18/bin")
-    archive = tmp_path / "stage1.dump"
-    subprocess.run([pg / "pg_dump", "-Fc", "-f", archive, db.dsn()], check=True)
-    restored = "pyquant_restore_" + uuid4().hex[:10]
-    with psycopg.connect(host=pgserver, dbname="postgres", autocommit=True) as admin:
-        admin.execute("CREATE ROLE " + restored + " LOGIN")
-        admin.execute("CREATE DATABASE " + restored + " OWNER " + restored)
-    dsn = make_conninfo(db.dsn(), dbname=restored, user=restored)
-    subprocess.run(
-        [
-            pg / "pg_restore",
-            "--exit-on-error",
-            "--single-transaction",
-            "--no-owner",
-            "-d",
-            dsn,
-            archive,
-        ],
-        check=True,
-    )
-    db.pool().close()
-    db.pool.cache_clear()
-    monkeypatch.setenv("PYQUANT_DSN", dsn)
-    db.migrate()
-    worker.prepare_restored_db()
+    restore_database(pgserver, tmp_path, monkeypatch)
     assert f.get(path + "/pv") == original
     assert f.post(path + "/replays", status=409)["status"] == "REJECTED"
     other = tmp_path / "other"

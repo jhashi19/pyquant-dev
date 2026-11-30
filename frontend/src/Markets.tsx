@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   api,
+  type Reply,
   ApiError,
   dateTime,
   ErrorBox,
@@ -98,7 +99,9 @@ export function MarketList() {
               key: "state",
               label: "状態",
               render: (r) => (
-                <Status value={r.stopped_at ? "利用停止" : r.state} />
+                <Status
+                  value={r.stopped_at ? r.state + " · 利用停止" : r.state}
+                />
               ),
             },
           ]}
@@ -447,22 +450,35 @@ export function NewMarket() {
   );
 }
 
-export function ComponentTable({ m }: { m: Row }) {
+export function ComponentTable({ m }: { m: Reply<"getMarket"> }) {
   return (
     <>
-      {m.components.map((a: Row) => (
+      {m.components.map((a) => (
         <article
           key={a.component_key}
           className="component"
           id={"artifact-" + a.artifact_id}
         >
           <strong>{a.component_key}</strong>　<Status value={a.state} />
-          {a.artifact_id ? (
+          {a.state === "BUILT" ? (
             <>
               <Facts
                 fields={[
                   ["構築物ID", a.artifact_id],
-                  ["割引係数", a.nodes[0].adjusted_df ?? a.nodes[0].df],
+                  ...(a.component_key === "ISSUER_Z"
+                    ? [
+                        ["年率Zスプレッド（小数）", a.annual_spread] as [
+                          string,
+                          React.ReactNode,
+                        ],
+                      ]
+                    : []),
+                  [
+                    "割引係数",
+                    "adjusted_df" in a.nodes[0]
+                      ? a.nodes[0].adjusted_df
+                      : a.nodes[0].df,
+                  ],
                   [
                     "構築試行",
                     <a
@@ -515,7 +531,7 @@ export function MarketDetail({ id }: { id: string }) {
     data: m,
     error,
     reload,
-  } = useRecord(path, (r) => r.state === "BUILDING");
+  } = useRecord<Reply<"getMarket">>(path, (r) => r.state === "BUILDING");
   const task = useTask(),
     [tab, setTab] = useState(
       location.hash.startsWith("#artifact") || location.hash === "#build"
@@ -528,12 +544,12 @@ export function MarketDetail({ id }: { id: string }) {
     [removed, setRemoved] = useState<string[]>([]),
     [keys, setKeys] = useState(ids);
   const enabled = (name: string) =>
-    m.actions.find((a: Row) => a.name === name)?.enabled;
+    m?.actions.find((a) => a.name === name)?.enabled;
   async function act(route: string, payload: Row = {}, method = "POST") {
     let data;
     try {
       data = await api(path + "/" + route, method, {
-        expected_revision: m.revision,
+        expected_revision: m!.revision,
         ...payload,
       });
     } catch (e) {
@@ -589,7 +605,7 @@ export function MarketDetail({ id }: { id: string }) {
       {m && (
         <>
           <section className="panel">
-            <Status value={m.stopped_at ? "利用停止" : m.state} />
+            <Status value={m.stopped_at ? m.state + " · 利用停止" : m.state} />
             <Facts
               fields={[
                 ["市場ID", id],

@@ -1,7 +1,17 @@
+import type { operations } from "./api-schema";
+export type Reply<
+  O extends keyof operations,
+  S extends keyof operations[O]["responses"] = 200 &
+    keyof operations[O]["responses"],
+> = operations[O]["responses"][S] extends {
+  content: { "application/json": infer T };
+}
+  ? T
+  : never;
 import React, { useState, useEffect } from "react";
 export type Row = Record<string, any>;
 export class ApiError extends Error {
-  constructor(public info: Row) {
+  constructor(public info: Partial<Reply<"startPv", 409>>) {
     super(info.message || "通信に失敗しました");
   }
 }
@@ -32,13 +42,13 @@ async function operationSlot(method: string, path: string, body: unknown) {
   return "operation-" + (await digest(data));
 }
 
-export async function api(
+export async function api<T = any>(
   path: string,
   method = "GET",
   body?: unknown,
   key?: string,
   job = false,
-): Promise<any> {
+): Promise<T> {
   const headers: Record<string, string> = {};
   let slot: string | undefined;
   if (method !== "GET") {
@@ -57,24 +67,34 @@ export async function api(
     body: form ? body : JSON.stringify(body),
   });
   const data = await resp.json();
-  if (slot) sessionStorage.removeItem(slot);
+  if (slot && resp.status < 500) sessionStorage.removeItem(slot);
   if (!resp.ok) throw new ApiError(data);
   return data;
 }
-export function useLoad(path: string, refresh = 0) {
-  const [data, setData] = useState<any>(null),
-    [error, setError] = useState("");
+export function useLoad<T = any>(path: string | null, refresh = 0) {
+  const [result, setResult] = useState<{
+    path: string;
+    data: T;
+    at: string;
+  } | null>(null);
+  const [error, setError] = useState("");
   useEffect(() => {
-    let alive = true;
+    let active = true;
     setError("");
-    api(path)
-      .then((v) => alive && setData(v))
-      .catch((e) => alive && setError(e.message));
+    if (path)
+      api(path)
+        .then((data) => {
+          if (active) setResult({ path, data, at: new Date().toISOString() });
+        })
+        .catch((e) => {
+          if (active) setError(e.message);
+        });
     return () => {
-      alive = false;
+      active = false;
     };
   }, [path, refresh]);
-  return { data, error };
+  const current = result?.path === path ? result : null;
+  return { data: current?.data ?? null, error, lastFetchedAt: current?.at };
 }
 export const money = (n: number | string | null | undefined) =>
   n == null
@@ -307,16 +327,16 @@ export function useTask() {
   return { error, busy, run };
 }
 
-export function useRecord(path: string, watch: (r: Row) => boolean) {
+export function useRecord<T = Row>(path: string, watch: (r: T) => boolean) {
   const [revision, setRevision] = useState(0);
-  const { data, error } = useLoad(path, revision);
-  const polling = data && watch(data);
+  const record = useLoad<T>(path, revision);
+  const polling = !!record.data && watch(record.data);
   useEffect(() => {
-    if (!polling) return;
-    const timer = setInterval(() => setRevision((v) => v + 1), 800);
-    return () => clearInterval(timer);
-  }, [polling]);
-  return { data, error, reload: () => setRevision((v) => v + 1) };
+    if (!polling || record.error) return;
+    const timer = setTimeout(() => setRevision((v) => v + 1), 2000);
+    return () => clearTimeout(timer);
+  }, [polling, record.lastFetchedAt, record.error]);
+  return { ...record, reload: () => setRevision((v) => v + 1) };
 }
 
 export function Facts({ fields }: { fields: [string, React.ReactNode][] }) {
@@ -332,7 +352,7 @@ export function Facts({ fields }: { fields: [string, React.ReactNode][] }) {
   );
 }
 
-export const dateTime = (s?: string) =>
+export const dateTime = (s?: string | null) =>
   s
     ? new Date(s).toLocaleString("ja-JP", {
         timeZone: "Asia/Tokyo",
