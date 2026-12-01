@@ -272,7 +272,7 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | 種別 | 元状態 → 一覧の共通表示 | 件数と詳細 |
 |---|---|---|
 | EVALUATION | RECEIVED・VALIDATING・QUEUED → 待機、RUNNING → 実行中、CANCEL_REQUESTED → 取消中、CANCELLED → 取消済、REJECTED → 受付拒否、COMPLETED → 完了、COMPLETED_WITH_ERRORS → 一部失敗、FAILED → 失敗 | 取引件数と元の10状態を保持 |
-| IMPORT | QUEUED → 待機、RUNNING → 実行中、SUCCEEDED → 完了、PARTIAL → 一部失敗、FAILED → 失敗 | 単位はCSVデータ行。正常行と行エラーが混在すればPARTIAL、全行失敗・ファイル不正・試行上限到達はFAILED。上限到達は取込単位の障害理由を表示 |
+| IMPORT（マーケットデータ）、FIXING_IMPORT（確定レート） | QUEUED → 待機、RUNNING → 実行中、SUCCEEDED → 完了、PARTIAL → 一部失敗、FAILED → 失敗 | 単位はCSVデータ行。正常行と行エラーが混在すればPARTIAL、全行失敗・ファイル不正・試行上限到達はFAILED。上限到達は取込単位の障害理由を表示 |
 | BUILD | QUEUED → 待機、RUNNING → 実行中、SUCCEEDED → 完了、FAILED → 失敗（リース失効含む） | 単位は今回選択した構成。選択したD1のみ成功なら一覧は「構築完了」、市場はDRAFT。全必須構成が揃えば市場はQA_PENDING。市場状態・評価のカバレッジとは別欄 |
 
 `display_state` は順に待機 `WAITING`、実行中 `IN_PROGRESS`、取消中 `CANCELLING`、取消済 `CANCELLED`、受付拒否 `REJECTED`、完了 `DONE`、一部失敗 `PARTIAL`、失敗 `FAILED`。ブラウザはこの共通表示と `kind` を使って一覧を描き、操作可否は各詳細の元状態と `actions` から表示する。[画面設計](ui_flow.md)
@@ -290,3 +290,47 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | 取引の計算と報告換算 | Fixing集合内の必須観測・先物清算価格の欠損、必要日のカーブ・カレンダー範囲外は、該当取引で判定する。確認時に特定できても警告として提示して起動を許可する。対象1件でも同じ扱い | 原通貨PVの失敗はその取引を `null`、成功分だけを集計し、一部成功は `COMPLETED_WITH_ERRORS`、全件失敗は `FAILED`。報告換算だけの失敗は原通貨の成功件数・ジョブ状態を維持し、換算不能件数を別に返す |
 
 固定Fixing集合が空でも集合自体は有効である。確認APIには全取引の日程展開や価格計算を要求しない。結果には不足の対象、計算工程（原通貨評価又は報告換算）と根拠版を残す。[数理規約](valuation.md#段階2の評価日what-if)・[境界の受入例](acceptance.md#段階2の評価日what-if)
+
+## Fixing管理と商品別取引のAPI
+
+以下はいずれも `/api/v1` 配下。確定レートの候補を取り込む操作と、公表済みの値を評価に使用可能にする「確定」を分ける。更新は既存の `X-Operation-Id` 受付を使い、同じ要求の再送は元の応答、同じIDで内容が違えば409。日時はオフセット付き、入力レートは十進文字列。参照版の指数・テナー・対象日・単位・公表用カレンダーを検証する。
+
+| 操作 | 要求 | 成功・エラー・永続化 |
+|---|---|---|
+| `createFixingImport` POST `/fixing-imports`、`getFixingImport` GET `/fixing-imports/{id}` | multipartの `file,ref_id`。UTF-8 CSVのヘッダーは `index_id,tenor,observation_date,value,unit,published_at,source`。ONを明示。`%` は100、`bp` は10000で割り、`decimal` はそのまま | 原本保存後202・取込ID。詳細200は状態、件数、原行番号・原値と正規化値、列別の問題、同一キーの候補／現行版ID。未知指数・非営業日・時差なし・非有限・未知単位は行エラーで選択不可。同一ファイルの同一キーは関係する全行に重複を示し、利用者が1行を選ぶ。ファイル間の重複も現行版を自動変更しない |
+| `listFixingCandidates` GET `/fixing-candidates` | 指数・テナー・対象日範囲・取込ID・下書き作成済み／未選択で絞る | 共通ページの各行は `import_id,row_no`、正規化値、同一キーの現行版、作成済み下書きへのリンクを返す。取込をまたいで選択可能な原行を検索できる |
+| `listFixings` GET `/fixings`、`getFixingVersion` GET `/fixing-versions/{id}` | 指数・テナー・対象日範囲・版状態、任意の `as_of`。時点検索はキー別の当時の確定版。下書きと確定履歴は現在の状態でも検索できる | 共通ページ。詳細は業務キー、前版・版履歴、原行又は手入力、実公表・記録・確定日時、理由、対象版を使った集合への参照を返す。該当なしは一覧0件 |
+| `createFixingDraft` POST `/fixing-versions` | CSVでは `{import_id,row_no,previous_version_id}`、手入力では `{ref_id,index_id,tenor,observation_date,value,unit,published_at,source,previous_version_id}`。初版は前版null。訂正は現行版IDと必須の `reason` を加える | 201 `{fixing_version_id,version_no,state:DRAFT,draft_token}`。候補行か手入力の一方だけを受け付ける。訂正で業務キーが変わる要求は422。古い前版、別操作で使用済みの原行は409と対象ID |
+| `confirmFixing` POST `/fixing-versions/{id}/confirm`、`discardFixing` POST `/fixing-versions/{id}/discard` | 両方に `draft_token`。確定には `expected_current_version_id`（初版null）。初回確定メモは任意、訂正理由は下書きで保存済み。破棄には理由必須 | 200で版・状態・サーバー時刻。初回確定はCONFIRMED、訂正確定は前版をSUPERSEDEDにする。トークン・前版・状態の競合は409、未来の公表・理由不備は422。破棄では旧確定版に変化なし。入力ミスは誤った下書きを破棄し、正しい候補から作成できる |
+| `previewFixingRequirements` POST `/fixing-requirements/preview` | 副作用のない照会。通常PVは `{purpose:"PV",conditions:{…confirmPvと同じ条件…}}`、構築は `{purpose:"BUILD",market_id,fixing_cutoff}`、保存済みPVは `{purpose:"CONTEXT",context_id}`、What-ifは `{purpose:"WHAT_IF",source_context_id,valuation_date}` で固定済み集合を使う | 200に判定時点と `items[{index_id,tenor,observation_date,due_at,status,fixing_version_id,uses[]}]`。statusはACTUAL／FORECAST／MISSING、usesは取引版・脚・期間・用途又は構築構成に加え、各用途の適用区間・暦日数を持つ。キー数と影響取引件数を別に返す。プレビュー後に通常PVを確認するときは再解決する |
+| `getFixingSet` GET `/fixing-sets/{id}`、`getContext`、`getPvResults` | 集合ID、コンテキストID、ジョブIDで固定済み入力・結果を取得 | 集合のcount・membersは使用可能な確定版。別の要求内訳に予測・不足を表示する。評価結果のCF・経過利息から観測の用途、実績版と原行、又は予測曲線と日付に到達できる |
+| `resolveBuildFixings` POST `/markets/{id}/fixing-set` | DRAFTの `expected_revision, fixing_cutoff` と更新理由。構築入力の日程について不足をプレビューしてから選ぶ | 成功200で新しい構築用集合・cutoff・revision、依存構成とQAは再構築対象。必須不足は422とキー・用途（既存集合は維持）、状態・revision不一致は409。構築・ロックで必要集合との一致を検証し、訂正済み実績を使うにはロック済み市場を複製する |
+
+`createMarket` は初回の締切で解決できた実績を構築用集合として下書きに結び、不足キーも返す（実績0件なら空集合）。`startBuild` は選択した構成の必須不足を422で返し、全必須構成の成功とQAをロック条件にする。`listRuns(kind=FIXING_IMPORT)` からは確定レート取込の詳細へ進む。
+
+通常PVでは、確認時の日程から判明する必須実績不足は422 `MISSING_FIXING`、不足行・影響取引を返しコンテキスト／ジョブは0件。利用者は不足表示から確定操作へ進み、適切な締切で再確認する。評価日What-ifでは元集合を固定し、前節の取引別警告・部分失敗を適用する。構築済み市場が使った実績と評価用の実績が別版でも、それぞれの来歴を保存する。
+
+例として、受入例のIRSを04-21 10:05 JSTに通常PV用に照会したときの応答抜粋を示す。`uses` は同じキーを使う全箇所を返す。以下のIDは表示用の別名。
+
+```json
+{
+  "fixing_cutoff": "2025-04-21T10:05:00+09:00",
+  "required_keys": 2, "missing_keys": 1, "affected_trades": 1,
+  "items": [
+    {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-18","due_at":"2025-04-21T10:00:00+09:00","status":"MISSING","fixing_version_id":null,"uses":[{"trade_version_id":"V-IRS","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-18","to_date":"2025-04-21","days":3}]},
+    {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-21","due_at":"2025-04-22T10:00:00+09:00","status":"FORECAST","fixing_version_id":null,"uses":[{"trade_version_id":"V-IRS","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-21","to_date":"2025-04-22","days":1}]}
+  ]
+}
+```
+
+### 取引APIの拡張
+
+`createTrade`、`updateTradeDraft`、`previewTrade`、`commitTrade`、`getTradeVersion` と既存PVジョブ経路を共用する。商品を判別子に持つ型で `terms` を定義し、同じAPIで旧DISCOUNT_BONDのフラットな要求・応答も受け付ける。新商品の共通項目は取引日・発効時刻・参照版・ブック・CF通貨・担保通貨・正の名目。次表のレッグ日程は開始・終了・頻度又は単一期・規約キーと契約別上書きから解決する。プレビューとコミットは同じ入力を検証し、失敗時は例として `terms.float_leg.tenor` のような項目パスを返す。
+
+| product | 商品固有のterms | プレビュー・評価明細の違い |
+|---|---|---|
+| IRS | `fixed_leg{direction,rate,schedule}, float_leg{direction,index_id,tenor,spread,schedule}`。観測方式は指数版から解決 | 両脚の期間、固定額、変動側の観測要求と未定額。評価後は符号付き2脚と合計PV |
+| FRA | `side, start_date, end_date, fixed_rate, index_id, tenor, settlement_method=ISDA_START, rule_key` | 観測日・期首決済日・精算額式。評価後は精算1行又は決済後残存0行 |
+| FIXED_BOND／FLOATING_BOND | `side,issuer_key,credit_rule,settlement_date,redemption_amount,consideration,coupon_schedule`。固定はcoupon_rate、変動はindex_id・tenor・spread。considerationは金額、Dirty価格、又はClean価格＋合意済み経過利息のいずれか | 利息・償還・取引対価を区別。評価後は価格用受渡日・Clean・Dirty・経過利息と使用した観測を返す |
+
+例えば合成IRSの変動脚は `{"direction":"RECEIVE","index_id":"SYN-ON","tenor":"ON","spread":"0","schedule":{"start":"2025-04-18","end":"2025-04-22","frequency":"TERM","rule_key":"SYN-365-P1"}}`。固定脚は同一日程、PAY、rate="0.0365"。両脚の契約プレビューで04-23の支払を確認し、変動側のamountはnullと算式、評価後の `getPvResults` には額500.06と使用した2観測を返す。[検算・操作手順](acceptance.md#fixingと線形商品の受入例)
