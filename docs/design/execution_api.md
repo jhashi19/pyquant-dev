@@ -59,7 +59,7 @@ I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", no
 |---|---|---|
 | `createMarket` POST `/markets` | `{market_date,scope,observation_cutoff,fixing_cutoff,build_setting_id:B1,ref_id:R1,decision_ids:[採用OIS,採用Z],reason?}`。構築用途の稼働版をサーバーで解決して保存する | 201 `{market_id:M1,state:DRAFT,revision,...}`。同じ業務キーの二重採用・除外版指定・観測締切超過は422。不足構成は下書きで表示 |
 | `listMarkets` GET `/markets`、`getMarket` GET `/markets/{market_id}` | 検索は `market_id,market_date,state,usable,sort`（例 `sort=-locked_at`）。詳細は指定版に固定 | 一覧は200の共通一覧。詳細は200 `MarketDetail` に親市場、入出力版、`components[], quotes[], build_attempts[], qa_runs[], stop, actions[]`、利用ジョブID。入力の `import_id,row_no,decision_id` から原行へ戻れる |
-| `replaceMarketQuotes` PATCH `/markets/{market_id}/quotes` | DRAFT。例 `{expected_revision,replace_decision_ids:[採用QZ2],remove_quote_keys:[],reason}`。対象キーだけを入れ替える | 200、新revision、再構築を要する構成と無効になったQA。OISの依存が同じならD1を保持 |
+| `replaceMarketQuotes` PATCH `/markets/{market_id}/quotes` | DRAFT。例 `{expected_revision,replace_decision_ids:[採用QZ2],remove_quote_keys:[],reason}`。対象キーだけを入れ替える | 200、新revision、再構築を要する構成と無効になったQA。段階2では差替え後の構築用Fixingの充足状況も返す。OISの依存が同じならD1を保持 |
 | `startBuild` POST `/markets/{market_id}/builds`、`getBuild` GET `/builds/{build_attempt_id}` | DRAFT。`{expected_revision,component_keys:["JPY_DISCOUNT","ISSUER_Z"]}`。この2キーはB1内で割引（JPY,JPY）と発行体の信用調整を識別する。部分構築では対象を選べる | 202 `{build_attempt_id,market_id,state:BUILDING}`。詳細200に試行状態・対象・ノード・依存・B1/R1/構築用Fixingとロジック版・診断。D1だけ成功なら市場はDRAFT、全必須完了でQA_PENDING |
 | `runMarketQa` POST `/markets/{market_id}/qa` | QA_PENDING。`{expected_revision}`。対象構築物と試行を固定して計測し、保存時に再照合 | 201 `{qa_id,market_id,state,passed,checks[]}`。必須QA不合格も実施結果として201・QA_FAILED。各行に `check_no,artifact_id,input_value,model_value,residual,unit,tolerance,severity,passed` |
 | `ackWarning` POST `/markets/{market_id}/qa/{qa_id}/acknowledgements`、`lockMarket` POST `/markets/{market_id}/lock` | QA_PENDING。警告確認は `{expected_revision,check_no,reason}`、ロックは `{expected_revision,qa_id,reason?}`。警告の許容理由は項目単位で必須、ロック時の補足は任意 | 確認201、ロック200。ロック時に採用集合・必須構成・試行・合格QA・全警告の確認を突合し、ロック時刻と監査を一括保存。未完了・古いQAは409、必須不合格は警告として許容不可 |
@@ -97,7 +97,7 @@ I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", no
 
 | 処理・operationId | APIが決めること | 返す識別子・例外 |
 |---|---|---|
-| `confirmPv` | 各締切を含めて取引・Fixing・公開参照版・設定を選ぶ。「最新」は市場日≦評価日、最終観測・ロック≦市場情報締切を満たす候補を市場日、最終観測時刻、ロック時刻、UUIDの降順で選ぶ。明示指定は指定IDを使う。両方式ともロック済み・現在利用可能、市場原点と商品規約の適合、担保・必要カーブ、報告通貨、対象1件以上、生存する評価ワーカーの単一版を検証 | `ContextDetail` に `context_id=C1, requested, resolved_at, trade_set_id=TS1, members=[(T1,V1,JPY)], market_id=M1, fixing_set_id=F0, fixing_count=0, ref_id=R1, build_setting_id=B1, pricing_setting_id=P1, execution_setting_id=E1, eval_logic_id=L1, report_ccy=null, warnings[]`。未ロック・不足は422、確認失敗時はC・Jともに0件 |
+| `confirmPv` | 各締切を含めて取引・Fixing・公開参照版・設定を選ぶ。「最新」は市場日≦評価日、最終観測・ロック≦市場情報締切を満たす候補を市場日、最終観測時刻、ロック時刻、UUIDの降順で選ぶ。明示指定は指定IDを使う。両方式ともロック済み・現在利用可能、市場原点と商品規約の適合、担保・割引曲線、残存CF・経過利息に `FORECAST` がある指数・テナーだけの予測曲線、報告通貨、対象1件以上、生存する評価ワーカーの単一版を検証 | `ContextDetail` に `context_id=C1, requested, resolved_at, trade_set_id=TS1, members=[(T1,V1,JPY)], market_id=M1, fixing_set_id=F0, fixing_count=0, ref_id=R1, build_setting_id=B1, pricing_setting_id=P1, execution_setting_id=E1, eval_logic_id=L1, report_ccy=null, warnings[]`。未ロック・不足は422、確認失敗時はC・Jともに0件 |
 | `getContext` GET `/contexts/{context_id}` | 確認時の動的指定、時点と解決済み版をIDで照会 | 200で保存済み `ContextDetail`。停止等の現在の注意事項は操作可否と併記し、履歴表示には元の市場・評価版を使う |
 | `startPv` POST `/jobs/pv` | `{context_id:C1}` と `Idempotency-Key`。既存キーを最初に照合し、新規なら未使用C1、M1の停止有無、L1と実行物・依存ロックの一致を親ロック下で再検証 | 初回202でJ1・QUEUED。M2ができてもM1を使う。M1停止又は稼働版の変化は409・J1相当の拒否ジョブ1件。C1はその依頼に消費される |
 | `replayJob` POST `/jobs/{source_job_id}/replays` | 元J1、空の本文、新しい依頼キー。既存キー照合後、元ジョブ行のロック下で状態を検証する。受付済みの終端4状態（COMPLETED、COMPLETED_WITH_ERRORS、FAILED、CANCELLED）だけが対象。保存済みC1とL1を参照し、M1の停止理由を表示 | 元状態が対象外なら409 `SOURCE_JOB_NOT_REPLAYABLE`、`job_id=null,status=null`、新規ジョブ0件。対象状態で元L1・両ハッシュに一致する生存ワーカーが0台なら409・拒否ジョブID。一致すれば202 `{job_id:J3,source_job_id:J1,context_id:C1,status:QUEUED}`。いずれも市場の構築試行は増えない |
@@ -168,6 +168,39 @@ components:
         context_id: {type: string, format: uuid}
         source_job_id: {type: [string, "null"], format: uuid}
         status: {type: string, enum: [RECEIVED, VALIDATING, REJECTED, QUEUED, RUNNING, CANCEL_REQUESTED, CANCELLED, FAILED, COMPLETED_WITH_ERRORS, COMPLETED]}
+    FixingRequirement:
+      type: object
+      required: [index_id, tenor, observation_date, due_at, status, fixing_version_id, uses]
+      properties:
+        index_id: {type: string}
+        tenor: {type: string}
+        observation_date: {type: string, format: date}
+        due_at: {type: string, format: date-time}
+        status: {enum: [ACTUAL, FORECAST, MISSING]}
+        fixing_version_id: {type: [string, "null"], format: uuid}
+        later_confirmed_version_id: {type: [string, "null"], format: uuid}
+        later_confirmed_at: {type: [string, "null"], format: date-time}
+        uses:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [purpose, from_date, to_date, days]
+            properties:
+              purpose: {type: string}
+              from_date: {type: string, format: date}
+              to_date: {type: string, format: date}
+              days: {type: integer, minimum: 1}
+              trade_version_id: {type: string, format: uuid}
+              leg: {type: string}
+              period: {type: integer, minimum: 1}
+              component_key: {type: string}
+            oneOf:
+              - required: [trade_version_id, leg, period]
+              - required: [component_key]
+      if: {properties: {status: {const: ACTUAL}}}
+      then: {properties: {fixing_version_id: {type: string, format: uuid}}}
+      else: {properties: {fixing_version_id: {type: "null"}}}
     ApiError:
       type: object
       required: [code, message, issues, job_id, status]
@@ -179,7 +212,21 @@ components:
           items:
             type: object
             required: [code, message]
-            properties: {code: {type: string}, message: {type: string}, field: {type: string}, row_no: {type: integer}, import_id: {type: string, format: uuid}, raw_value: {type: string}}
+            properties:
+              code: {type: string}
+              message: {type: string}
+              field: {type: string}
+              row_no: {type: integer}
+              import_id: {type: string, format: uuid}
+              raw_value: {type: string}
+              fixing_requirement: {$ref: "#/components/schemas/FixingRequirement"}
+              index_id: {type: string}
+              tenor: {type: string}
+            if: {properties: {code: {const: MISSING_FIXING}}}
+            then:
+              required: [fixing_requirement]
+              properties: {fixing_requirement: {properties: {status: {const: MISSING}}}}
+        fixing_cutoff: {type: string, format: date-time}
         job_id: {type: [string, "null"], format: uuid}
         status: {enum: [REJECTED, null]}
         conflict:
@@ -265,6 +312,16 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 }
 ```
 
+段階2では `getPvResults` の公開試行の `items[].cashflows[]` に `leg, period, observations[]` を追加する。`leg` はIRSの `FIXED`／`FLOAT`、FRAの `FRA`、債券利息の `COUPON`。利息期間に属さない償還・対価は `leg,period` がnull。固定額の観測配列は空。債券の `items[].bond_price.accrued_observations[]` には経過分に使った観測だけを、同じ型で返す。過去の割引債の結果も空配列で読める。
+
+| 各観測の項目 | 応答と画面での照合 |
+|---|---|
+| `index_id, tenor, observation_date, from_date, to_date, days, rate` | 使用した指数と対象日、この明細に適用した半開区間・暦日数、計算で使った年率小数（JSON数値）。経過利息は価格表示用受渡日までの適用分 |
+| `status=ACTUAL, fixing_version_id` | 当該評価の固定集合の版ID。`getFixingVersion` でその版の情報源、手入力又は原CSVの `import_id,row_no` を取得する。予測用項目はnull |
+| `status=FORECAST, forecast_artifact_id, forecast_from_date, forecast_to_date` | 固定市場の指数別予測曲線の構築物IDと、Q比を照会した元の指数区間。`fixing_version_id` はnull。予測区間と適用区間はスタブや経過利息で異なり得る |
+
+受入例J1の変動CFには04-18の `ACTUAL`（F1、3日、0.0365）と04-21の `FORECAST`（SYN-ONの構築物、1日、0.073）が並ぶ。同条件の後決め変動債では経過利息の配列に04-18の1件だけを返す。取引が失敗した場合は診断を返し、正式なCF・価格行を作成しない。
+
 ### 共通ジョブ一覧の状態対応
 
 `listRuns` GET `/runs` は `kind, display_state, market_id, trade_id, book_key, valuation_date, requested_date, has_issues` を受け付ける。各行に `kind, run_id, native_status, display_state, requested_at, started_at, ended_at, market_id, counts, count_unit` を持つ。キーは（種別, 元ID）。評価はジョブID、取込は取込ID、構築は構築試行IDでそれぞれの詳細へ進む。
@@ -298,27 +355,31 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | 操作 | 要求 | 成功・エラー・永続化 |
 |---|---|---|
 | `createFixingImport` POST `/fixing-imports`、`getFixingImport` GET `/fixing-imports/{id}` | multipartの `file,ref_id`。UTF-8 CSVのヘッダーは `index_id,tenor,observation_date,value,unit,published_at,source`。ONを明示。`%` は100、`bp` は10000で割り、`decimal` はそのまま | 原本保存後202・取込ID。詳細200は状態、件数、原行番号・原値と正規化値、列別の問題、同一キーの候補／現行版ID。未知指数・非営業日・時差なし・非有限・未知単位は行エラーで選択不可。同一ファイルの同一キーは関係する全行に重複を示し、利用者が1行を選ぶ。ファイル間の重複も現行版を自動変更しない |
-| `listFixingCandidates` GET `/fixing-candidates` | 指数・テナー・対象日範囲・取込ID・下書き作成済み／未選択で絞る | 共通ページの各行は `import_id,row_no`、正規化値、同一キーの現行版、作成済み下書きへのリンクを返す。取込をまたいで選択可能な原行を検索できる |
-| `listFixings` GET `/fixings`、`getFixingVersion` GET `/fixing-versions/{id}` | 指数・テナー・対象日範囲・版状態、任意の `as_of`。時点検索はキー別の当時の確定版。下書きと確定履歴は現在の状態でも検索できる | 共通ページ。詳細は業務キー、前版・版履歴、原行又は手入力、実公表・記録・確定日時、理由、対象版を使った集合への参照を返す。該当なしは一覧0件 |
-| `createFixingDraft` POST `/fixing-versions` | CSVでは `{import_id,row_no,previous_version_id}`、手入力では `{ref_id,index_id,tenor,observation_date,value,unit,published_at,source,previous_version_id}`。初版は前版null。訂正は現行版IDと必須の `reason` を加える | 201 `{fixing_version_id,version_no,state:DRAFT,draft_token}`。候補行か手入力の一方だけを受け付ける。訂正で業務キーが変わる要求は422。古い前版、別操作で使用済みの原行は409と対象ID |
-| `confirmFixing` POST `/fixing-versions/{id}/confirm`、`discardFixing` POST `/fixing-versions/{id}/discard` | 両方に `draft_token`。確定には `expected_current_version_id`（初版null）。初回確定メモは任意、訂正理由は下書きで保存済み。破棄には理由必須 | 200で版・状態・サーバー時刻。初回確定はCONFIRMED、訂正確定は前版をSUPERSEDEDにする。トークン・前版・状態の競合は409、未来の公表・理由不備は422。破棄では旧確定版に変化なし。入力ミスは誤った下書きを破棄し、正しい候補から作成できる |
-| `previewFixingRequirements` POST `/fixing-requirements/preview` | 副作用のない照会。通常PVは `{purpose:"PV",conditions:{…confirmPvと同じ条件…}}`、構築は `{purpose:"BUILD",market_id,fixing_cutoff}`、保存済みPVは `{purpose:"CONTEXT",context_id}`、What-ifは `{purpose:"WHAT_IF",source_context_id,valuation_date}` で固定済み集合を使う | 200に判定時点と `items[{index_id,tenor,observation_date,due_at,status,fixing_version_id,uses[]}]`。statusはACTUAL／FORECAST／MISSING、usesは取引版・脚・期間・用途又は構築構成に加え、各用途の適用区間・暦日数を持つ。キー数と影響取引件数を別に返す。プレビュー後に通常PVを確認するときは再解決する |
+| `listFixingCandidates` GET `/fixing-candidates` | 指数・テナー・対象日範囲・取込ID・下書き作成済み／未選択で絞る | 共通ページの各行は `import_id,row_no`、正規化値、同一キーの現行版、原行を占有する版へのリンクを返す。破棄済みだけの原行は再び選択可能で、破棄版も履歴から参照できる。取込をまたいで選択可能な原行を検索できる |
+| `listFixings` GET `/fixings`、`getFixingVersion` GET `/fixing-versions/{id}` | 指数・テナー・対象日範囲・版状態、任意の `as_of`。時点検索はキー別の当時の確定版。下書きと確定履歴は現在の状態でも検索できる | 共通ページ。詳細は業務キー、前版・版履歴、入力元 `source_kind`（CSV／MANUAL）、CSVなら `import_id,row_no`、手入力なら両方null、実公表・記録・確定日時、理由、対象版を使った集合への参照を返す。該当なしは一覧0件 |
+| `createFixingDraft` POST `/fixing-versions` | CSVでは `{import_id,row_no,previous_version_id}`、手入力では `{ref_id,index_id,tenor,observation_date,value,unit,published_at,source,previous_version_id}`。初版は前版null。訂正は現行版IDと必須の `reason` を加える | 201 `{fixing_version_id,version_no,state:DRAFT,draft_token}`。候補行か手入力の一方だけを受け付ける。訂正で業務キーが変わる要求は422。古い前版又は同じ原行にDRAFT／CONFIRMED／SUPERSEDEDがある場合は409と競合対象の版ID。破棄後の作り直しには新しい操作IDと現在の前版を使う |
+| `confirmFixing` POST `/fixing-versions/{id}/confirm`、`discardFixing` POST `/fixing-versions/{id}/discard` | 両方に `draft_token`。確定には `expected_current_version_id`（初版null）。初回確定メモは任意、訂正理由は下書きで保存済み。破棄には理由必須 | 200で版・状態・サーバー時刻。初回確定はCONFIRMED、訂正確定は前版をSUPERSEDEDにする。トークン・前版・状態の競合は409、未来の公表・理由不備は422。`draft_token` は読み込んだ下書きに対する確定・破棄の競合検出に使い、成功時に失効する。入力の修正は理由付き破棄・新規作成で行う。前版が古くなっても破棄でき、同じ原行から新しい現行版を指定して訂正をやり直せる |
+| `previewFixingRequirements` POST `/fixing-requirements/preview` | 副作用のない照会。通常PVは `{purpose:"PV",conditions:{…confirmPvと同じ条件…}}`、構築は `{purpose:"BUILD",market_id,fixing_cutoff}`、保存済みPVは `{purpose:"CONTEXT",context_id}`、What-ifは `{purpose:"WHAT_IF",source_context_id,valuation_date}` で固定済み集合を使う | 200に判定時点と `items[]`（共通型 `FixingRequirement`）。statusはACTUAL／FORECAST／MISSING、usesは取引版・脚・期間・用途又は構築構成に加え、各用途の適用区間・暦日数を持つ。キー数と影響取引件数を別に返す。プレビュー後に通常PVを確認するときは再解決する |
 | `getFixingSet` GET `/fixing-sets/{id}`、`getContext`、`getPvResults` | 集合ID、コンテキストID、ジョブIDで固定済み入力・結果を取得 | 集合のcount・membersは使用可能な確定版。別の要求内訳に予測・不足を表示する。評価結果のCF・経過利息から観測の用途、実績版と原行、又は予測曲線と日付に到達できる |
-| `resolveBuildFixings` POST `/markets/{id}/fixing-set` | DRAFTの `expected_revision, fixing_cutoff` と更新理由。構築入力の日程について不足をプレビューしてから選ぶ | 成功200で新しい構築用集合・cutoff・revision、依存構成とQAは再構築対象。必須不足は422とキー・用途（既存集合は維持）、状態・revision不一致は409。構築・ロックで必要集合との一致を検証し、訂正済み実績を使うにはロック済み市場を複製する |
+| `resolveBuildFixings` POST `/markets/{id}/fixing-set` | DRAFTの `expected_revision, fixing_cutoff, reason?`。構築入力の日程について不足をプレビューしてから選ぶ | 成功200で新しい構築用集合・cutoff・revision、依存構成とQAは再構築対象。必須不足は422とキー・用途（既存集合は維持）、状態・revision不一致は409。ロック済み市場の訂正は複製先で行う。既採用の実績版をすべて引き継ぎ、未充足キーを初めて埋める更新はメモ任意（そのための締切変更を含む）。採用済み版の差替え・除去、締切だけの変更には理由必須。操作・旧新の集合・締切はどちらも監査に残す |
 
 `createMarket` は初回の締切で解決できた実績を構築用集合として下書きに結び、不足キーも返す（実績0件なら空集合）。`startBuild` は選択した構成の必須不足を422で返し、全必須構成の成功とQAをロック条件にする。`listRuns(kind=FIXING_IMPORT)` からは確定レート取込の詳細へ進む。
 
-通常PVでは、確認時の日程から判明する必須実績不足は422 `MISSING_FIXING`、不足行・影響取引を返しコンテキスト／ジョブは0件。利用者は不足表示から確定操作へ進み、適切な締切で再確認する。評価日What-ifでは元集合を固定し、前節の取引別警告・部分失敗を適用する。構築済み市場が使った実績と評価用の実績が別版でも、それぞれの来歴を保存する。
+`replaceMarketQuotes` は差替え後の観測を下書きの現締切・保持中の集合に照合し、200の `fixing_set_id, fixing_cutoff, refresh_required_components[], missing_fixings[]` を `getMarket` と同じ形式で返す。`missing_fixings[]` は保持中の集合に不足する必須キーを用途付きで返す。今回の差替えで実績として必要なキーが追加・除去された構成を再解決対象とし、差替え操作では別版を自動採用しない。`startBuild` は対象構成に未解決の不足があれば422 `MISSING_FIXING`、不足行が0件でも対象構成が再解決待ちなら422 `FIXING_SET_REFRESH_REQUIRED`。対象外の構成は部分構築できる。`resolveBuildFixings` 成功後は現revisionの再解決対象を解除する。ロックには全必須構成が解決済みであることも要する。
 
-例として、受入例のIRSを04-21 10:05 JSTに通常PV用に照会したときの応答抜粋を示す。`uses` は同じキーを使う全箇所を返す。以下のIDは表示用の別名。
+通常PVの `confirmPv` は期限到来済みの不足に422 `MISSING_FIXING` を返し、コンテキスト／ジョブは0件。`ApiError.fixing_cutoff` は要求の締切、`issues[]` は不足業務キーごとに1件とし、`code, message, fixing_requirement` を返す。`fixing_requirement` はプレビューの `MISSING` 行と同じ型で、`uses[]` に影響する全取引版・脚・期間・用途を含む。`job_id,status` はnull。構築の不足422も同じ形式で、用途に `component_key` を返す。`FORECAST` があり対応曲線がない場合は、通常PVの422 `MISSING_CURVE` に `issues[].index_id,tenor` を示す。利用者は不足表示から確定操作へ進み、適切な締切で再確認する。評価日What-ifでは元集合を固定し、前節の取引別警告・部分失敗を適用する。構築済み市場が使った実績と評価用の実績が別版でも、それぞれの来歴を保存する。
+
+通常PV・構築のライブ照会では、`MISSING` のキーに対して照会時の現行確定版が指定締切より後に確定していれば `later_confirmed_version_id,later_confirmed_at` を案内用に返す。該当なしなら両方null。締切時点の `status,fixing_version_id`、集計件数、集合員はそのまま使う。保存済みコンテキスト・再実行・What-ifの固定入力ではこの後日情報を引かない。
+
+例は21日10:10にF1を確定した直後、同じ10:05 JSTの締切で開き直した通常PVの不足プレビュー。`uses` は同じキーを使う全箇所を返す。末尾018のUUIDがF1、021がこのIRSの取引版。
 
 ```json
 {
   "fixing_cutoff": "2025-04-21T10:05:00+09:00",
   "required_keys": 2, "missing_keys": 1, "affected_trades": 1,
   "items": [
-    {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-18","due_at":"2025-04-21T10:00:00+09:00","status":"MISSING","fixing_version_id":null,"uses":[{"trade_version_id":"V-IRS","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-18","to_date":"2025-04-21","days":3}]},
-    {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-21","due_at":"2025-04-22T10:00:00+09:00","status":"FORECAST","fixing_version_id":null,"uses":[{"trade_version_id":"V-IRS","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-21","to_date":"2025-04-22","days":1}]}
+    {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-18","due_at":"2025-04-21T10:00:00+09:00","status":"MISSING","fixing_version_id":null,"later_confirmed_version_id":"00000000-0000-4000-8000-000000000018","later_confirmed_at":"2025-04-21T10:10:00+09:00","uses":[{"trade_version_id":"00000000-0000-4000-8000-000000000021","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-18","to_date":"2025-04-21","days":3}]},
+    {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-21","due_at":"2025-04-22T10:00:00+09:00","status":"FORECAST","fixing_version_id":null,"uses":[{"trade_version_id":"00000000-0000-4000-8000-000000000021","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-21","to_date":"2025-04-22","days":1}]}
   ]
 }
 ```
