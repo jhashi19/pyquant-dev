@@ -409,14 +409,29 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 
 | 操作 | 入出力・判定 |
 |---|---|
-| `createImport, decideQuote, listQuotes, createMarket` | B3の銘柄辞書で用途、価格差／pips、百分率／bp／年率小数、価格ポイント、a・σの正規化を決める。価格・価格差とモデルの絶対単位は倍率1。観測時刻と別にペアの受渡日、経過日付き清算銘柄は清算営業日を特定する。先物用の市場下書きでは指定限月の既採用の過去清算日も選べる。照会に系列・限月・清算日範囲のフィルタを加え、過去日の例外は清算価格用途だけに適用する。各判断IDについて出所・日付・市場情報締切を検証する |
-| `startBuild, getMarket, getBuild, runMarketQa, lockMarket` | 構成別に `role, cf_ccy, collateral_ccy` 又は `index_id,tenor`、`construction_method, inputs[], dependencies[], valid_from, valid_to` を返す。導出構成は式版と全親IDを持つ。QA応答はテストの種別（校正再評価／共通日三角／担保間／独立相場）、比較日・ペア・CSA・入力・計算・残差・単位・閾値・合否を返す。選択入力不適格は422、計算上の不成立はBUILD_FAILED、必須QA超過はQA_FAILED、ロック要求は409。訂正は既存の複製・入力差替え・再QAを使う |
+| `createImport, decideQuote, listQuotes, createMarket, replaceMarketQuotes` | B3の銘柄辞書で用途、価格差／pips、百分率／bp／年率小数、価格ポイント、a・σの正規化を決める。価格・価格差とモデルの絶対単位は倍率1。観測時刻と別にペアの受渡日、経過日付き清算銘柄は清算営業日を特定する。`listQuotes` で対象市場日・観測締切を指定し、清算価格用途では系列・限月・清算日範囲で過去の採用候補も取得できる。下書きの作成・差替えでは清算価格だけ `clearing_date <= market_date`、他用途は同一市場日、全判断IDで `observed_at <= observation_cutoff` が必須。最新市場の選択には全採用版の最大観測時刻を使い、評価側の市場情報締切と照合する |
+| `startBuild, getMarket, getBuild, runMarketQa, lockMarket` | 構成別に `role, cf_ccy, collateral_ccy` 又は `index_id,tenor`、`construction_method, inputs[], dependencies[], valid_from, valid_to` を返す。導出構成は式版と全親IDを持つ。QA応答はテストの種別（校正再評価／共通日三角／担保間／独立相場）、比較日・ペア・CSA・入力・計算・残差・単位・閾値・合否を返す。失敗時のHTTP応答と市場状態は下表に従う。訂正は既存の複製・入力差替え・再QAを使う |
 | `createTrade, previewTrade, commitTrade` | `product=FX_FORWARD` の `terms={base_ccy,quote_ccy,side,base_amount,strike,delivery_date}` と担保通貨。sideはBUY_BASE／SELL_BASE。異なる通貨・正のN,K・ペアの受渡営業日を検証し、プレビューは符号付き2通貨CF。 `product=STIR_FUTURE` の `terms={contract_spec_id,delivery_month,side,contracts,trade_price}` はBUY／SELL、正の整数枚数・取引ティック・限月と最終取引時刻を検証し、EUR・乗数・H,U,Vを仕様版から解決する。最終取引日の約定にはオフセット付き約定時刻が必要。先物の金額入力は枚数で、契約名目やVMを利用者に二重入力させない |
-| `createVmStatement` POST `/trades/{trade_id}/vm-statements`、`getVmStatement` GET `/trades/{trade_id}/vm-statements/{id}` | 確定済み先物の `{previous_statement_id,coverage_through,source,receipts[],reason?}` を登録し、201で版IDと記録時刻、取得は200。初回の前版null、訂正は理由必須。日付は取引日≦清算日≦決済日≦確認対象日、通貨は仕様通貨。対象日だけを進める版も既存受払を引き継ぐ。約定から確認対象日まで受払が一度もなければ空配列を明示する。前版に受払があれば、その日の決済が0件でも過去の行を引き継ぐ。別取引・重複受払キー・入力不備422、古い前版409。入力結果の照会は版IDで行い、取引詳細は登録した各版へのリンクを返す。同一操作IDの再送で版・決済CFを増やさない |
-| `confirmPv, startPv, replayJob` | FXは有効な市場と両脚の曲線・ペア・共通受渡日、先物は仕様版・必要清算営業日の価格と決済明細のカバー範囲、H前はEURIBOR 3M予測と対応するモデル版を解決する。確認で特定できる通常PVの不足は422、コンテキスト・ジョブ0件。例は `MISSING_CURVE, MISSING_SETTLEMENT_PRICE, VM_STATEMENT_INCOMPLETE, MISSING_MODEL_PARAMETER`。各issueは `trade_version_id` に加え、割引不足なら `cf_ccy,collateral_ccy`、清算価格不足なら `contract_spec_id,clearing_date`、決済履歴不足なら `contract_spec_id,coverage_through`、モデル不足なら `parameter_name` を持つ。確認後の新規起動と再実行は保存した版を使う。What-ifは元版を固定し、確定できないVM等は既定の取引別警告・失敗として返す |
+| `createVmStatement` POST `/trades/{trade_id}/vm-statements`、`getVmStatement` GET `/trades/{trade_id}/vm-statements/{id}` | 確定済み先物の `{previous_statement_id,coverage_through,source,receipts[],reason?}` を登録し、201で版ID・取引内版番号・サーバー記録時刻を返す。取得は200。初版は前版null、確認対象日は約定日以降。新版は現行版を指定し、対象日は前版以上（同日訂正可）。履歴訂正は理由必須。清算日は約定日からHまでの取引所清算営業日。清算日≦決済日≦確認対象日で、決済日はH後も可。仕様通貨の有限な非ゼロ額を入金は正・出金は負で登録する。誤記は同じ `receipt_key` を訂正し、実際の返金は別キー・反対符号で同じ取引・清算日の元受払を `reverses_receipt_key` で参照する。対象日だけを進める版も既存受払を引き継ぐ。約定から確認対象日まで実受払がなければ空配列を明示する。別取引・重複受払キー・入力不備422、古い前版409。取引詳細から各版IDで登録内容を照会できる。同一操作IDの再送で版・決済CFを増やさない |
+| `confirmPv, startPv, replayJob` | FXは有効な市場と両脚の曲線・ペア・共通受渡日、先物は仕様版と約定日からmin(t,H)までの各清算営業日の採用価格（H前はDAILY、HはFINAL）を解決する。H前の評価だけEURIBOR 3M予測とモデル版を要求する。決済明細は `recorded_at <= trade_record_cutoff` の最新版を記録時刻・取引内版番号の降順で1件選び、その版で `coverage_through >= t` を確認する。例外は `t > H`、`coverage_through >= H`、FINALを含む全価格が揃い、確認済み期間内に最終全額決済が成立した場合（その後のPVは0）。決済額は `paid_on <= t` の行だけを使い、確認期間不足なら旧版を再検索しない。確認で特定できる通常PVの不足は422、コンテキスト・ジョブ0件。例は `MISSING_CURVE, MISSING_SETTLEMENT_PRICE, VM_STATEMENT_INCOMPLETE, MISSING_MODEL_PARAMETER`。各issueは `trade_version_id` に加え、割引不足なら `cf_ccy,collateral_ccy`、清算価格不足なら `contract_spec_id,clearing_date,price_kind`、決済履歴不足なら `contract_spec_id,coverage_through`（該当版がなければnull）、モデル不足なら `parameter_name` を持つ。確認後の新規起動と再実行は保存した版を使う。What-ifは元版を固定し、確定できないVM等は既定の取引別警告・失敗として返す |
 | `getPvResults` | 原通貨別 `items[]`・取引単位のcoverageと既存の報告換算結果を維持。取引単位の `product_details[]` に下記診断を1件置き、`trade_id,trade_version_id` で結ぶ。FXの受払は該当通貨の行に紐付く。先物の過去の決済はVM明細に表示し、残存契約CF合計へ足し直さない |
 
-FXの `product_details[]` は `pair,side,collateral_ccy,spot,spot_date,spot_quote_ids,delivery_date,discount_artifact_ids,spot_cash,forward,strike,theoretical_pv,theoretical_ccy` を含む。係数は各通貨のv・Tを指定して返す。先物では `contract_spec_id,contracts_signed,multiplier,statement_id,vm_open,vm_currency,vm_days[]` と `theory{index_curve_id,model_parameter_id,forward_rate,convexity_bp,adjusted_rate,price_points}` を返す。各VM行に清算日・基準／当日価格と出所ID・発生額・決済行ID・決済日・決済額を持つ。最終清算後は `theory=null` と最終清算価格版・理由を返す。正式な出力は成功単位に限り、失敗額はnull。
+**市場入力を検証する工程**
+
+| 入力と検出箇所 | 応答・状態・診断 |
+|---|---|
+| `createImport` で辞書にない銘柄・不適格な単位がある | ファイル受付は202。行の検証結果を保存し、`getImport` の200応答に原行・列・原因を返す。正常行と混在ならPARTIAL、全行不正ならFAILED。不正行は採用できない |
+| `createMarket, replaceMarketQuotes` で有効な別商品の銘柄（例・元本リセット型）をB3の定元本枠に選択 | 422 `INSTRUMENT_MISMATCH` と判断ID・要求する商品規約。未来清算日・観測締切超過もこの工程で該当日付と判断IDを付けて422。新規作成は市場0件、差替えは元のDRAFTとrevisionを保持 |
+| 採用行が揃わない下書きで `startBuild` | 不足のある下書き自体は201で作れる。対象ハブでtからvへの短期入力が途切れる場合は422 `MISSING_FX_SHORT_ANCHOR` とペア・不足区間を返し、DRAFT・試行増分0。入力が適格なら202、実行中に根が求まらなければ `getBuild` は200で失敗診断、市場はBUILD_FAILED |
+| `runMarketQa` で三角QAの観測時刻が不一致 | 201・QA_FAILED、必須チェックの `passed=false`、診断 `QA_OBSERVATION_TIME_MISMATCH`、入力版と各観測時刻を返す。比較不能のため残差はnull。同時点の数値不一致なら実測残差と閾値を返す。いずれも `lockMarket` は409 |
+
+FXの `product_details[]` は `pair,side,collateral_ccy,spot,spot_date,spot_quote_ids,delivery_date,discount_artifact_ids,spot_cash,forward,strike,theoretical_pv,theoretical_ccy` を含む。取引CSAの係数は各通貨のv・Tを指定して返す。
+
+同じ明細の `spot_components[]` は取引ペアの順に並べる（直接・逆向きは1辺、クロスは2辺）。各辺は `source_pair, inverted, decision_id, quote_version_id, import_id, row_no, observed_spot, spot_date, common_date, spot_cash, aligned_forward` と、原ペアのbase／quote各通貨の `hub_discounts{base,quote}`（各 `artifact_id, df_at_spot, df_at_common`）を返す。辺の値・係数は原表記で、積を求めるときだけ `inverted` を適用する。`spot_quote_ids` は並び順どおりのクォート版ID。各辺は採用原行と生成試行を固定し、再実行でも同じ入力を返す。
+
+シナリオ・FXスポット感応度の結果取得でも、現物受渡FXの原通貨2行を主結果とし、報告通貨を指定したときは各側のSによる換算合計の差を返す。価格検証用のB建て理論PV差は商品明細で表示する。
+
+先物では `contract_spec_id,contracts_signed,multiplier,statement_id,vm_open,vm_currency,vm_days[]` と `theory{index_curve_id,model_parameter_id,forward_rate,convexity_bp,adjusted_rate,price_points}` を返す。各VM行に清算日・基準／当日価格と出所ID・発生額・決済行ID・決済日・決済額を持つ。最終清算後は `theory=null` と最終清算価格版・理由を返す。正式な出力は成功単位に限り、失敗額はnull。
 
 受入例の入力抜粋を示す。FXの担保にEURを指定する。先物の06-16決済明細は06-13の取引以降をカバーし、06-13のVMは0。初回登録の例で、既に前版があればそのIDを渡す。
 
