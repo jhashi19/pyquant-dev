@@ -220,6 +220,13 @@ components:
               import_id: {type: string, format: uuid}
               raw_value: {type: string}
               fixing_requirement: {$ref: "#/components/schemas/FixingRequirement"}
+              trade_version_id: {type: string, format: uuid}
+              cf_ccy: {type: string}
+              collateral_ccy: {type: string}
+              contract_spec_id: {type: string, format: uuid}
+              clearing_date: {type: string, format: date}
+              coverage_through: {type: [string, "null"], format: date}
+              parameter_name: {type: string}
               index_id: {type: string}
               tenor: {type: string}
             if: {properties: {code: {const: MISSING_FIXING}}}
@@ -395,3 +402,30 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | FIXED_BOND／FLOATING_BOND | `side,issuer_key,credit_rule,settlement_date,redemption_amount,consideration,coupon_schedule`。固定はcoupon_rate、変動はindex_id・tenor・spread。considerationは金額、Dirty価格、又はClean価格＋合意済み経過利息のいずれか | 利息・償還・取引対価を区別。評価後は価格用受渡日・Clean・Dirty・経過利息と使用した観測を返す |
 
 例えば合成IRSの変動脚は `{"direction":"RECEIVE","index_id":"SYN-ON","tenor":"ON","spread":"0","schedule":{"start":"2025-04-18","end":"2025-04-22","frequency":"TERM","rule_key":"SYN-365-P1"}}`。固定脚は同一日程、PAY、rate="0.0365"。両脚の契約プレビューで04-23の支払を確認し、変動側のamountはnullと算式、評価後の `getPvResults` には額500.06と使用した2観測を返す。[検算・操作手順](acceptance.md#fixingと線形商品の受入例)
+
+## マルチCSAと先物のAPI
+
+すべて既存の `/api/v1` 配下。市場取込、採用、下書き、構築・QA・ロック、取引コミット、PV確認・起動・結果取得の経路を共用する。追加項目は商品・構成の判別子で型を選ぶ。FX取引の通貨・名目はペアと基準通貨額、先物の通貨・数量は契約仕様版と枚数から解決する。単一通貨商品の名目入力は従来の契約に従う。
+
+| 操作 | 入出力・判定 |
+|---|---|
+| `createImport, decideQuote, listQuotes, createMarket` | B3の銘柄辞書で用途、価格差／pips、百分率／bp／年率小数、価格ポイント、a・σの正規化を決める。価格・価格差とモデルの絶対単位は倍率1。観測時刻と別にペアの受渡日、経過日付き清算銘柄は清算営業日を特定する。先物用の市場下書きでは指定限月の既採用の過去清算日も選べる。照会に系列・限月・清算日範囲のフィルタを加え、過去日の例外は清算価格用途だけに適用する。各判断IDについて出所・日付・市場情報締切を検証する |
+| `startBuild, getMarket, getBuild, runMarketQa, lockMarket` | 構成別に `role, cf_ccy, collateral_ccy` 又は `index_id,tenor`、`construction_method, inputs[], dependencies[], valid_from, valid_to` を返す。導出構成は式版と全親IDを持つ。QA応答はテストの種別（校正再評価／共通日三角／担保間／独立相場）、比較日・ペア・CSA・入力・計算・残差・単位・閾値・合否を返す。選択入力不適格は422、計算上の不成立はBUILD_FAILED、必須QA超過はQA_FAILED、ロック要求は409。訂正は既存の複製・入力差替え・再QAを使う |
+| `createTrade, previewTrade, commitTrade` | `product=FX_FORWARD` の `terms={base_ccy,quote_ccy,side,base_amount,strike,delivery_date}` と担保通貨。sideはBUY_BASE／SELL_BASE。異なる通貨・正のN,K・ペアの受渡営業日を検証し、プレビューは符号付き2通貨CF。 `product=STIR_FUTURE` の `terms={contract_spec_id,delivery_month,side,contracts,trade_price}` はBUY／SELL、正の整数枚数・取引ティック・限月と最終取引時刻を検証し、EUR・乗数・H,U,Vを仕様版から解決する。最終取引日の約定にはオフセット付き約定時刻が必要。先物の金額入力は枚数で、契約名目やVMを利用者に二重入力させない |
+| `createVmStatement` POST `/trades/{trade_id}/vm-statements`、`getVmStatement` GET `/trades/{trade_id}/vm-statements/{id}` | 確定済み先物の `{previous_statement_id,coverage_through,source,receipts[],reason?}` を登録し、201で版IDと記録時刻、取得は200。初回の前版null、訂正は理由必須。日付は取引日≦清算日≦決済日≦確認対象日、通貨は仕様通貨。対象日だけを進める版も既存受払を引き継ぐ。約定から確認対象日まで受払が一度もなければ空配列を明示する。前版に受払があれば、その日の決済が0件でも過去の行を引き継ぐ。別取引・重複受払キー・入力不備422、古い前版409。入力結果の照会は版IDで行い、取引詳細は登録した各版へのリンクを返す。同一操作IDの再送で版・決済CFを増やさない |
+| `confirmPv, startPv, replayJob` | FXは有効な市場と両脚の曲線・ペア・共通受渡日、先物は仕様版・必要清算営業日の価格と決済明細のカバー範囲、H前はEURIBOR 3M予測と対応するモデル版を解決する。確認で特定できる通常PVの不足は422、コンテキスト・ジョブ0件。例は `MISSING_CURVE, MISSING_SETTLEMENT_PRICE, VM_STATEMENT_INCOMPLETE, MISSING_MODEL_PARAMETER`。各issueは `trade_version_id` に加え、割引不足なら `cf_ccy,collateral_ccy`、清算価格不足なら `contract_spec_id,clearing_date`、決済履歴不足なら `contract_spec_id,coverage_through`、モデル不足なら `parameter_name` を持つ。確認後の新規起動と再実行は保存した版を使う。What-ifは元版を固定し、確定できないVM等は既定の取引別警告・失敗として返す |
+| `getPvResults` | 原通貨別 `items[]`・取引単位のcoverageと既存の報告換算結果を維持。取引単位の `product_details[]` に下記診断を1件置き、`trade_id,trade_version_id` で結ぶ。FXの受払は該当通貨の行に紐付く。先物の過去の決済はVM明細に表示し、残存契約CF合計へ足し直さない |
+
+FXの `product_details[]` は `pair,side,collateral_ccy,spot,spot_date,spot_quote_ids,delivery_date,discount_artifact_ids,spot_cash,forward,strike,theoretical_pv,theoretical_ccy` を含む。係数は各通貨のv・Tを指定して返す。先物では `contract_spec_id,contracts_signed,multiplier,statement_id,vm_open,vm_currency,vm_days[]` と `theory{index_curve_id,model_parameter_id,forward_rate,convexity_bp,adjusted_rate,price_points}` を返す。各VM行に清算日・基準／当日価格と出所ID・発生額・決済行ID・決済日・決済額を持つ。最終清算後は `theory=null` と最終清算価格版・理由を返す。正式な出力は成功単位に限り、失敗額はnull。
+
+受入例の入力抜粋を示す。FXの担保にEURを指定する。先物の06-16決済明細は06-13の取引以降をカバーし、06-13のVMは0。初回登録の例で、既に前版があればそのIDを渡す。
+
+```json
+{
+  "fx_terms": {"base_ccy":"USD","quote_ccy":"JPY","side":"BUY_BASE","base_amount":"100000","strike":"146","delivery_date":"2026-06-16"},
+  "future_terms": {"contract_spec_id":"00000000-0000-4000-8000-000000000031","delivery_month":"2026-06","side":"BUY","contracts":8,"trade_price":"95.960"},
+  "vm_statement": {"previous_statement_id":null,"coverage_through":"2025-06-16","source":"SYN","receipts":[{"receipt_key":"VM-0616","clearing_date":"2025-06-16","paid_on":"2025-06-16","amount":"100.00","ccy":"EUR"}]}
+}
+```
+
+[業務データと履歴](data_model.md#複数通貨の構築物と先物の清算記録)・[受入例](acceptance.md#マルチcsaと先物の受入例)
