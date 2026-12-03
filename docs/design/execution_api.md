@@ -294,13 +294,13 @@ sequenceDiagram
     A-->>U: COMPLETED、成功1/1、JPY明細
 ```
 
-取得は評価版が一致するQUEUEDの親行を `FOR UPDATE SKIP LOCKED` で選び、試行IDとリースを確定する。市場の読込・数値計算中は親ロックを解放する。M1の派生データをジョブで1回準備し、同じ市場の全取引で共有する。段階2の市場共有キーは（ジョブID, 基準市場版, 変化定義版と項目, バケット, 方向, 参照版, 構築設定版, ロジック版）。各市場を先に準備し、準備失敗はその市場を使う出力単位だけに伝える。両側差分は上下両方が成功して1件となる。[共通設計](../design_plan.md)
+取得は評価版が一致するQUEUEDの親行を `FOR UPDATE SKIP LOCKED` で選び、試行IDとリースを確定する。市場の読込・数値計算中は親ロックを解放する。M1の派生データをジョブで1回準備し、同じ市場の全取引で共有する。段階2は試行内で、基準市場・変化定義版と項目・バケット・方向、基準市場の構築時参照版・構築設定版・構築用Fixing集合と実行する `eval_logic_id` を照合して市場を共有する。各市場を先に準備し、準備失敗はその市場を使う出力単位だけに伝える。両側差分は上下両方が成功して1件となる。[共通設計](../design_plan.md)
 
 更新・公開は親ロックを得た直後のDB時計を使い、RUNNING・現行試行ID一致・公開試行IDなし・リース期限内（等号含む）を全て要求する。生存通知とは別に試行リースを10秒ごとに更新し、60秒を超えた旧試行は回収前も書込み不可。APIは起動時と10秒ごとに失効を回収する。RUNNINGならその試行を `LEASE_EXPIRED` で閉じて現行IDを解除し、初回を含む計3回の上限未満は `RUNNING → QUEUED`、3回目は基盤障害のFAILEDを同時に記録する。待機中は取消可能で、一致ワーカーが取得した時だけ同じジョブに次の試行を作る。取消要求が先ならCANCELLEDで終える。入力・数値失敗は単位ごとの診断に記録する。公開時は現行試行のステージングだけから対象単位の充足を検証する。[終端時の公開規約](data_model.md#試行別の明細と終端時の公開)
 
 | operationId・操作 | 応答と公開範囲 |
 |---|---|
-| `getJob` GET `/jobs/{job_id}` | 200 `JobDetail`。ID・元ジョブ・受付時刻・context_id・状態／処理段階、進捗、対象／成功／失敗件数とカバレッジ（取引単位）、試行と終了理由・監査・actions。`actions[name=replay]` は元状態を先に判定し、対象外は `enabled=false, reason_code=SOURCE_JOB_NOT_REPLAYABLE`。対象状態では照会時点の稼働状況を判定 |
+| `getJob` GET `/jobs/{job_id}` | 200 `JobDetail`。ID・元ジョブ・受付時刻・context_id・状態／処理段階、進捗、対象／成功／失敗件数とカバレッジ（計測種別の出力単位）、試行と終了理由・監査・actions。`actions[name=replay]` は元状態を先に判定し、対象外は `enabled=false, reason_code=SOURCE_JOB_NOT_REPLAYABLE`。対象状態では照会時点の稼働状況を判定 |
 | `cancelJob` POST `/jobs/{job_id}/cancel` | `{reason}`。QUEUEDは親ロック下で2遷移を記録し200 CANCELLED。RUNNINGは202 CANCEL_REQUESTED、現行試行又は失効回収が新試行を作らずCANCELLEDを確定。新たな取消操作より完了・取消の確定が先なら200で終端状態、取消要求中は202。既存操作IDの再送後も最新状態は `getJob` で読める |
 | `getPvResults` GET `/jobs/{job_id}/pv` | 完了なら200 `PvResults`。全件成功／部分成功では公開試行の正式行、失敗単位は診断、集計は成功分のみ。全件計算失敗は200・`kind=UNIT_ERRORS` で確定診断から `pv=null` とコードを返す。基盤障害・取消・受付拒否は200・`kind=NO_RESULT`、行0・理由付き。実行中は409 `RESULT_PENDING` |
 | `getAttemptDiagnostics` GET `/jobs/{job_id}/attempts/{attempt_id}/diagnostics` | 試行の診断・終了理由・途中値には `official=false` と試行IDを付ける。別ジョブの試行を指定した場合は404 |
@@ -335,7 +335,7 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 
 | 種別 | 元状態 → 一覧の共通表示 | 件数と詳細 |
 |---|---|---|
-| EVALUATION | RECEIVED・VALIDATING・QUEUED → 待機、RUNNING → 実行中、CANCEL_REQUESTED → 取消中、CANCELLED → 取消済、REJECTED → 受付拒否、COMPLETED → 完了、COMPLETED_WITH_ERRORS → 一部失敗、FAILED → 失敗 | 取引件数と元の10状態を保持 |
+| EVALUATION | RECEIVED・VALIDATING・QUEUED → 待機、RUNNING → 実行中、CANCEL_REQUESTED → 取消中、CANCELLED → 取消済、REJECTED → 受付拒否、COMPLETED → 完了、COMPLETED_WITH_ERRORS → 一部失敗、FAILED → 失敗 | PV・PLはTRADE、シナリオはTRADE_SCENARIO、感応度はTRADE_SENSITIVITY_OUTPUT。終端時の `counts.{target,success,failed}` と `count_unit` は `getJob`・結果の `coverage.{target,success,failed,unit}` と同じ確定値 |
 | IMPORT（マーケットデータ）、FIXING_IMPORT（確定レート） | QUEUED → 待機、RUNNING → 実行中、SUCCEEDED → 完了、PARTIAL → 一部失敗、FAILED → 失敗 | 単位はCSVデータ行。正常行と行エラーが混在すればPARTIAL、全行失敗・ファイル不正・試行上限到達はFAILED。上限到達は取込単位の障害理由を表示 |
 | BUILD | QUEUED → 待機、RUNNING → 実行中、SUCCEEDED → 完了、FAILED → 失敗（リース失効含む） | 単位は今回選択した構成。選択したD1のみ成功なら一覧は「構築完了」、市場はDRAFT。全必須構成が揃えば市場はQA_PENDING。市場状態・評価のカバレッジとは別欄 |
 
@@ -452,10 +452,10 @@ FXの `product_details[]` は `pair,side,collateral_ccy,spot,spot_date,spot_quot
 | operationId と経路 | 要求と応答 |
 |---|---|
 | `createTradeRevision` POST `/trades/{trade_id}/versions` | `source_version_id, operation, effective_from, reason`、変更差分から同じ取引の下書き版を作る（201）。CHANGE／CORRECT／CANCELを区別し、合意解約はCHANGEに終了日、消滅・残存受払、合意精算の符号付き十進額・通貨・支払日を指定する。支払日は終了日以降。既存のプレビューで差分を確認し、コミットで元記録版・トークンを親ロック下で再検査する。競合は409、登録取消は精算金を生まない |
-| `confirmPl` POST `/contexts/pl` | `purpose=ACTUAL または HYPOTHETICAL, scope, common, base, compare`。共通入力は参照基準時点・任意の参照版、価格／実行設定版、報告通貨。各側は評価日、取引基準時点・記録締切、市場指定・情報締切、Fixing締切。仮想の比較側は取引集合・条件版を指定不可、取引基準時点を基準から継承する。比較側の記録締切は先物の決済実績に適用する。200で両側の解決結果、対象件数・採用理由、期間受払件数・根拠版、CF換算規則・使用市場、警告を返す |
-| `confirmScenario` POST `/contexts/scenario`、`confirmSensitivity` POST `/contexts/sensitivity` | 同じ `scope, common, base` と `definition_id`、任意の `item_ids`（省略は全項目）を受ける。取引、観測、価格設定、実行設定、ロジック版は全方向で基準と同じ。200で固定済み対象・定義版、因子・項目・単位、方向ごとの市場準備予定と対象単位数。銘柄、単位、モデル入力、固定曲線／再構築の指定を照合する。対象銘柄が基準市場の採用版に存在しない定義は確認422。入力が揃っていても校正後の値が得られないケースは起動後の市場準備で判定する |
+| `confirmPl` POST `/contexts/pl` | `purpose=ACTUAL または HYPOTHETICAL, scope, common, base, compare`。共通入力は参照基準時点・任意の参照版、価格／実行設定版、報告通貨。各側は評価日、取引基準時点・記録締切、市場指定・情報締切、Fixing締切。仮想の比較側は取引集合・条件版を指定不可、取引基準時点を基準から継承する。比較側の記録締切で先物の決済実績と期間の有効日程を解決し、仮想PLのVM帰属を検査する。200で両側の解決結果、対象件数・採用理由、期間受払件数・根拠版、CF換算規則・計上日ごとの使用市場（d1は比較市場、途中日は比較締切までの適格版）、警告を返す |
+| `confirmScenario` POST `/contexts/scenario`、`confirmSensitivity` POST `/contexts/sensitivity` | 同じ `scope, common, base` と `definition_id`、任意の `item_ids`（省略は全項目）を受ける。取引、観測、価格設定、実行設定、ロジック版は全方向で基準と同じ。200で固定済み対象・定義版、因子・項目・単位、方向ごとの市場準備予定と対象単位数。再構築の参照版・設定版・構築用Fixing集合・生成元ロジック版と実行する評価ロジック版を示す。銘柄、単位、モデル入力、固定曲線／再構築の指定を照合する。対象銘柄が基準市場の採用版に存在しない定義は確認422。入力が揃っていても校正後の値が得られないケースは起動後の市場準備で判定する |
 | `startPl, startScenario, startSensitivity` POST `/jobs/pl`、`/jobs/scenario`、`/jobs/sensitivity` | 対応する確認済み `{context_id}` と `Idempotency-Key`。同じキーを先に照合。新規はコンテキストの種別・単回使用、使用する両側・期間用の市場の停止、稼働評価版を既存の受付規約で検証する。初回202、受付済みの再送200・同一ジョブ。確認後の市場停止は409・理由付きの拒否ジョブ。再実行は既存の `replayJob` から元の条件・定義版・確定時の不足も引き継ぐ |
-| `getPlResults, getScenarioResults, getSensitivityResults` GET `/jobs/{job_id}/pl`、`/scenario`、`/sensitivity`（後二者も同じジョブパス末尾） | 200の `kind, job_id, context_id, coverage, items[], report_ccy, report_results[], conversion_failed`。coverage単位はTRADE／TRADE_SCENARIO／TRADE_SENSITIVITY_OUTPUT。出力単位を1件とし、原通貨ごとの明細を返す。報告行は単位ごとに1件。未指定時は空配列。実行中は409、全件の計算失敗はUNIT_ERRORS、基盤障害・取消・拒否はNO_RESULTで既存PVと同じ公開境界 |
+| `getPlResults, getScenarioResults, getSensitivityResults` GET `/jobs/{job_id}/pl`、`/scenario`、`/sensitivity`（後二者も同じジョブパス末尾） | 200の `kind, job_id, context_id, coverage, items[], totals[], report_ccy, report_results[], report_totals[], conversion_success, conversion_failed`。coverage単位はTRADE／TRADE_SCENARIO／TRADE_SENSITIVITY_OUTPUT。出力単位を1件とし、原通貨ごとの明細を返す。報告行は報告通貨を指定した原通貨成功単位ごとに1件。集計と診断の形式は下記に従う。実行中は409、全件の計算失敗はUNIT_ERRORS、基盤障害・取消・拒否はNO_RESULTで既存PVと同じ公開境界 |
 
 `scope` は取引IDリスト又はブック等の検索条件・公開ポートフォリオ版。実損益では同じ指定を両側と期間帰属へ適用する。例えばPL-Aを確認する全要求は次の通り。共通設定IDは試験用の公開版に割り当てた例である。
 
@@ -473,8 +473,8 @@ FXの `product_details[]` は `pair,side,collateral_ccy,spot,spot_date,spot_quot
 | 判定 | 条件・結果 |
 |---|---|
 | 受付前に実行不能 | d1≦d0、両側で共有すべき版の上書き、仮想の比較側に別の取引指定、適用不能な定義・単位・項目、必須の側のロック市場なし、全対象0件は確認422。条件・ジョブは作らない。PLの片側が空でも対象の和集合があれば実損益は200 |
-| 単位別に結果を出せる | PL・リスクの取引固有の不足（例・期間利息の実績不足）は、確認で判明すれば対象・キー・側／期間を `warnings[]` に固定して200。ワーカーでは該当単位の失敗として公開する。構築の計算失敗は起動後に `SHOCK_BUILD_FAILED` と共有市場ID・クォート・方向・構築器の原因を返す。換算専用のFX不足は報告額のnullと `conversion_failed` に限定する |
-| 結果を開く | PL明細は `trade_id,result_ccy,base_version_id,compare_version_id,base_status,compare_status,base_pv,compare_pv,period_cf_total,pl,payments[]` と成否・診断。期間行は安定キー、採用条件版、計上日・符号付き計算額（数値）・通貨、確定額を入力した場合の原額（十進文字列）、Fixing／VM／換算入力へのリンクを持つ。リスク明細は `item_id,bucket,base_value,valuations[],value,unit,status,diagnostic`。各方向に使用市場・クォートの変更前後・曲線版・価値を返す。先物は調整後理論価格と乗数・枚数、FXはSとF・価格検証用の理論PV差を追加する |
+| 単位別に結果を出せる | PL・リスクの取引固有の不足（例・期間利息の実績不足）は、確認で判明すれば対象・キー・側／期間を `warnings[]` に固定して200。対象が1単位だけでも確認は警告付き200、起動は202。その単位が失敗すればジョブはFAILED、結果はUNIT_ERRORS。通常の `confirmPv` で確認時に判明した必須Fixing・清算価格の不足は422で条件・ジョブともに0件。構築の計算失敗は起動後に `SHOCK_BUILD_FAILED` と共有市場ID・クォート・方向・構築器の原因を返す。換算専用のFX不足は報告額のnullと `conversion_failed` に限定する |
+| 結果を開く | PL明細は `trade_id,result_ccy,base_version_id,compare_version_id,base_status,compare_status,base_pv,compare_pv,period_cf_total,pl,payments[]` と成否・診断。期間行は安定キー、採用条件版、計上日・符号付き計算額（数値）・通貨、確定額を入力した場合の原額（十進文字列）、Fixing／VM／換算入力へのリンクを持つ。リスク明細は `item_id,bucket,base_value,valuations[],value,unit,status,diagnostic`。成功した単位について各方向の使用市場・クォートの変更前後・曲線版・価値を返す。先物は調整後理論価格と乗数・枚数、FXはSとF・価格検証用の理論PV差を追加する |
 
 PL-Aの新規債について、`getPlResults` が返す1通貨行の表示用項目を抜粋する。成功した行の `NOT_IN_SCOPE` は取引がその側の対象外、`VALUED` は決済後PVを評価済み（正常な0を含む）を表す。片側の評価が失敗すれば `FAILED` とし、PLはnullにする。
 
@@ -487,4 +487,29 @@ PL-Aの新規債について、`getPlResults` が返す1通貨行の表示用項
 }
 ```
 
-R-Cの結果では `coverage={success:1,target:2,failed:1,unit:"TRADE_SENSITIVITY_OUTPUT"}`、1Yの `value=-1.5625, unit="JPY/bp"`、2Yの `value=null`。2Y上方だけの評価は正式な感応度に含めず、試行の診断から照会する。PL・リスクとも `getJob` の件数・計数単位を結果応答と揃える。失敗のコードは、期間変動額の実績不足は `MISSING_FIXING`、基準契約に帰属するVM実受払を特定できない場合は `VM_STATEMENT_INCOMPLETE`、換算レート不足は `MISSING_FX`。原因の入力版又は不足キーを付ける。[受入例](acceptance.md#シナリオと感応度の受入例)
+### 結果の集計と失敗診断
+
+PL・シナリオ・感応度の結果APIは、正式結果全体をサーバーで集計する。ページ分割や画面の表示丸めは合計に影響しない。集計に使う値はPLの `pl`、リスクの `value`。
+
+| 配列 | 行のキーと件数・金額 |
+|---|---|
+| `totals[]` | PLは `result_ccy`、シナリオは `(scenario_item_id,result_ccy)`、感応度は `(item_id,bucket,result_ccy,unit)`。シナリオキーは明細の定義項目IDと同じ。行の `value` はその原通貨で成功した**出力単位**の丸め前の合計。グループの `coverage.{target,success,failed,unit}` は当該項目・必要通貨に属する単位を数える。成功0件のグループは行を作らず、失敗は明細と全体のcoverageに残す。通貨未特定の失敗は全体だけに数える |
+| `report_results[]` | 報告通貨指定時、必要な全原通貨が成功した単位を1回換算する。成功なら換算額、FX不足なら額nullと診断を返す。原通貨失敗の単位には報告行を作らない |
+| `report_totals[]` | 原通貨集計の通貨・表示単位を報告通貨・その表示単位に置き換え、項目・バケットごとに集計する。各行の `value` は換算成功額の和、`conversion_success, conversion_failed` は換算行の成否別件数。換算対象が0件なら行を作らず、換算対象の全件が換算不能なら `value=null` とする。トップレベルの両件数は全グループの和。報告通貨未指定なら両報告配列は空、両件数は0 |
+
+`COMPLETED_WITH_ERRORS` の失敗行と全単位失敗の `UNIT_ERRORS` は同じ確定診断を参照する。リスクの失敗行は `base_value=null, value=null, valuations=[]` と失敗原因を返す。両側とも失敗なら判明した原因をそれぞれ返す。成功した片側の途中値は `getAttemptDiagnostics` に試行IDと `official=false` を付けて返す。全単位失敗時は集計・報告の各配列が空となる。`NO_RESULT` は明細・診断行を含むすべての結果配列が空で、ジョブの終了理由を返す。
+
+R-Cの失敗した2Yの明細抜粋は次の通り。クォート版IDから基準市場の採用原行へ戻れる。
+
+```json
+{
+  "result_ccy":"JPY", "bucket":"2Y", "unit":"JPY/bp", "status":"FAILED",
+  "base_value":null, "valuations":[], "value":null,
+  "diagnostic":{"code":"SHOCK_BUILD_FAILED","causes":[{
+    "direction":"DOWN","shift":"-6000","shift_unit":"BP","quote_key":"JPY-OIS-2Y",
+    "quote_version_id":"00000000-0000-4000-8000-000000000042","reason":"INVALID_OIS","compound_factor":-0.2
+  }]}
+}
+```
+
+R-Cの結果では `coverage={success:1,target:2,failed:1,unit:"TRADE_SENSITIVITY_OUTPUT"}`、1Yの `value=-1.5625, unit="JPY/bp"`、2Yの `value=null`。ジョブ一覧・詳細でも対象2、成功1、失敗1と同じ計数単位を返す。失敗のコードは、期間変動額の実績不足は `MISSING_FIXING`、基準契約に帰属するVM実受払を特定できない場合は `VM_STATEMENT_INCOMPLETE`、換算レート不足は `MISSING_FX`。原因の入力版又は不足キーを付ける。[受入例](acceptance.md#シナリオと感応度の受入例)
