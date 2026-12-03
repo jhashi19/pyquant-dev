@@ -444,3 +444,47 @@ FXの `product_details[]` は `pair,side,collateral_ccy,spot,spot_date,spot_quot
 ```
 
 [業務データと履歴](data_model.md#複数通貨の構築物と先物の清算記録)・[受入例](acceptance.md#マルチcsaと先物の受入例)
+
+## 日次PLとリスクのAPI
+
+既存の `/api/v1`、`ContextDetail`、ジョブ・試行・依頼キーを共用する。各条件は確認APIが一貫した読取時点で固定する。PLの各側を通常PVジョブとして別々に起動する必要はない。
+
+| operationId と経路 | 要求と応答 |
+|---|---|
+| `createTradeRevision` POST `/trades/{trade_id}/versions` | `source_version_id, operation, effective_from, reason`、変更差分から同じ取引の下書き版を作る（201）。CHANGE／CORRECT／CANCELを区別し、合意解約はCHANGEに終了日、消滅・残存受払、合意精算の符号付き十進額・通貨・支払日を指定する。支払日は終了日以降。既存のプレビューで差分を確認し、コミットで元記録版・トークンを親ロック下で再検査する。競合は409、登録取消は精算金を生まない |
+| `confirmPl` POST `/contexts/pl` | `purpose=ACTUAL または HYPOTHETICAL, scope, common, base, compare`。共通入力は参照基準時点・任意の参照版、価格／実行設定版、報告通貨。各側は評価日、取引基準時点・記録締切、市場指定・情報締切、Fixing締切。仮想の比較側は取引集合・条件版を指定不可、取引基準時点を基準から継承する。比較側の記録締切は先物の決済実績に適用する。200で両側の解決結果、対象件数・採用理由、期間受払件数・根拠版、CF換算規則・使用市場、警告を返す |
+| `confirmScenario` POST `/contexts/scenario`、`confirmSensitivity` POST `/contexts/sensitivity` | 同じ `scope, common, base` と `definition_id`、任意の `item_ids`（省略は全項目）を受ける。取引、観測、価格設定、実行設定、ロジック版は全方向で基準と同じ。200で固定済み対象・定義版、因子・項目・単位、方向ごとの市場準備予定と対象単位数。銘柄、単位、モデル入力、固定曲線／再構築の指定を照合する。対象銘柄が基準市場の採用版に存在しない定義は確認422。入力が揃っていても校正後の値が得られないケースは起動後の市場準備で判定する |
+| `startPl, startScenario, startSensitivity` POST `/jobs/pl`、`/jobs/scenario`、`/jobs/sensitivity` | 対応する確認済み `{context_id}` と `Idempotency-Key`。同じキーを先に照合。新規はコンテキストの種別・単回使用、使用する両側・期間用の市場の停止、稼働評価版を既存の受付規約で検証する。初回202、受付済みの再送200・同一ジョブ。確認後の市場停止は409・理由付きの拒否ジョブ。再実行は既存の `replayJob` から元の条件・定義版・確定時の不足も引き継ぐ |
+| `getPlResults, getScenarioResults, getSensitivityResults` GET `/jobs/{job_id}/pl`、`/scenario`、`/sensitivity`（後二者も同じジョブパス末尾） | 200の `kind, job_id, context_id, coverage, items[], report_ccy, report_results[], conversion_failed`。coverage単位はTRADE／TRADE_SCENARIO／TRADE_SENSITIVITY_OUTPUT。出力単位を1件とし、原通貨ごとの明細を返す。報告行は単位ごとに1件。未指定時は空配列。実行中は409、全件の計算失敗はUNIT_ERRORS、基盤障害・取消・拒否はNO_RESULTで既存PVと同じ公開境界 |
+
+`scope` は取引IDリスト又はブック等の検索条件・公開ポートフォリオ版。実損益では同じ指定を両側と期間帰属へ適用する。例えばPL-Aを確認する全要求は次の通り。共通設定IDは試験用の公開版に割り当てた例である。
+
+```json
+{
+  "purpose": "ACTUAL", "scope": {"book_key":"PL-A"},
+  "common": {"ref_as_of":"2025-04-15T16:00:00+09:00","pricing_setting_id":"00000000-0000-4000-8000-000000000021","execution_setting_id":"00000000-0000-4000-8000-000000000022","report_ccy":null},
+  "base": {"valuation_date":"2025-04-15","trade_as_of":"2025-04-15T16:00:00+09:00","trade_record_cutoff":"2025-04-15T16:00:00+09:00","market":{"mode":"LATEST","scope":"JPY_SYN"},"market_cutoff":"2025-04-15T16:00:00+09:00","fixing_cutoff":"2025-04-15T16:00:00+09:00"},
+  "compare": {"valuation_date":"2025-04-17","trade_as_of":"2025-04-17T16:00:00+09:00","trade_record_cutoff":"2025-04-17T16:00:00+09:00","market":{"mode":"LATEST","scope":"JPY_SYN"},"market_cutoff":"2025-04-17T16:00:00+09:00","fixing_cutoff":"2025-04-17T16:00:00+09:00"}
+}
+```
+
+仮想は `purpose` を変え、`compare.trade_as_of` を省略する。リスク確認では上例の `scope,common,base` に定義版を加える。定義の項目例は、金利なら `{factor:"RATE_QUOTE",quote_key:"JPY-OIS-1Y",bucket:"1Y",shift:"0.0001",input_unit:"RATE_DECIMAL",display_width:"1",display_unit:"BP",difference:"FORWARD_AMOUNT",rebuild:"DEPENDENTS"}`。中央差分では `CENTRAL_PER_UNIT` と分母単位、FXでは `FX_SPOT`、独立辺・向き・固定辺・`FIXED_CURVES`、シナリオでは `shocks[]` に順序と絶対／相対指定を持つ。出力項目IDと定義版の組を結果のキーに使う。
+
+| 判定 | 条件・結果 |
+|---|---|
+| 受付前に実行不能 | d1≦d0、両側で共有すべき版の上書き、仮想の比較側に別の取引指定、適用不能な定義・単位・項目、必須の側のロック市場なし、全対象0件は確認422。条件・ジョブは作らない。PLの片側が空でも対象の和集合があれば実損益は200 |
+| 単位別に結果を出せる | PL・リスクの取引固有の不足（例・期間利息の実績不足）は、確認で判明すれば対象・キー・側／期間を `warnings[]` に固定して200。ワーカーでは該当単位の失敗として公開する。構築の計算失敗は起動後に `SHOCK_BUILD_FAILED` と共有市場ID・クォート・方向・構築器の原因を返す。換算専用のFX不足は報告額のnullと `conversion_failed` に限定する |
+| 結果を開く | PL明細は `trade_id,result_ccy,base_version_id,compare_version_id,base_status,compare_status,base_pv,compare_pv,period_cf_total,pl,payments[]` と成否・診断。期間行は安定キー、採用条件版、計上日・符号付き計算額（数値）・通貨、確定額を入力した場合の原額（十進文字列）、Fixing／VM／換算入力へのリンクを持つ。リスク明細は `item_id,bucket,base_value,valuations[],value,unit,status,diagnostic`。各方向に使用市場・クォートの変更前後・曲線版・価値を返す。先物は調整後理論価格と乗数・枚数、FXはSとF・価格検証用の理論PV差を追加する |
+
+PL-Aの新規債について、`getPlResults` が返す1通貨行の表示用項目を抜粋する。成功した行の `NOT_IN_SCOPE` は取引がその側の対象外、`VALUED` は決済後PVを評価済み（正常な0を含む）を表す。片側の評価が失敗すれば `FAILED` とし、PLはnullにする。
+
+```json
+{
+  "result_ccy":"JPY", "base_version_id":null, "compare_version_id":"00000000-0000-4000-8000-000000000031",
+  "base_status":"NOT_IN_SCOPE", "compare_status":"VALUED",
+  "base_pv":0, "compare_pv":1000000, "period_cf_total":-990000, "pl":10000, "status":"SUCCESS",
+  "payments":[{"event_key":"BUY_SETTLE","payment_no":1,"payment_date":"2025-04-17","ccy":"JPY","amount":-990000,"source_amount":"-990000","trade_version_id":"00000000-0000-4000-8000-000000000031"}]
+}
+```
+
+R-Cの結果では `coverage={success:1,target:2,failed:1,unit:"TRADE_SENSITIVITY_OUTPUT"}`、1Yの `value=-1.5625, unit="JPY/bp"`、2Yの `value=null`。2Y上方だけの評価は正式な感応度に含めず、試行の診断から照会する。PL・リスクとも `getJob` の件数・計数単位を結果応答と揃える。失敗のコードは、期間変動額の実績不足は `MISSING_FIXING`、基準契約に帰属するVM実受払を特定できない場合は `VM_STATEMENT_INCOMPLETE`、換算レート不足は `MISSING_FX`。原因の入力版又は不足キーを付ける。[受入例](acceptance.md#シナリオと感応度の受入例)
