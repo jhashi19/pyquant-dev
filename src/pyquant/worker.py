@@ -4,6 +4,7 @@ import threading
 from uuid import uuid4
 
 from .db import Problem, audit, js, now, one, rows, session
+from .fixing_imports import fixing_reference, parse_fixing_csv
 from .markets import BASE, COMPONENTS, CREDIT, artifacts, picks
 from .quotes import parse_csv
 from .reference import get_ref, setting
@@ -11,7 +12,12 @@ from .valuation import adjust, calibrate, day, discount, price
 from .version import register_logic, worker_identity
 
 log = logging.getLogger(__name__)
-KINDS = {"IMPORT": "IMPORT", "BUILD": "BUILD", "EVAL": "EVALUATION"}
+KINDS = {
+    "IMPORT": "IMPORT",
+    "FIXING_IMPORT": "FIXING_IMPORT",
+    "BUILD": "BUILD",
+    "EVAL": "EVALUATION",
+}
 
 
 def register(c, worker, role, logic):
@@ -24,7 +30,7 @@ def register(c, worker, role, logic):
 def claim(c, worker):
     run = c.execute(
         """SELECT r.* FROM run r JOIN worker_runtime w ON w.worker_id=%s WHERE r.status='QUEUED'
-      AND (r.logic_id=w.logic_id OR r.kind='IMPORT') AND r.kind=CASE w.role WHEN 'EVAL' THEN 'EVALUATION' ELSE w.role END
+      AND (r.logic_id=w.logic_id OR r.kind IN ('IMPORT','FIXING_IMPORT')) AND r.kind=CASE w.role WHEN 'EVAL' THEN 'EVALUATION' ELSE w.role END
       AND w.stopped_at IS NULL AND w.last_seen_at>=clock_timestamp()-interval '30 seconds'
       AND (r.lease_until IS NULL OR r.lease_until>=clock_timestamp())
       ORDER BY r.requested_at,r.run_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED""",
@@ -170,14 +176,59 @@ def import_file(task):
                     (id, r["row_no"], *r["quote"]),
                 )
                 ok += 1
-        finish(
+        finish_import(c, current, len(records), ok)
+
+
+def finish_import(c, current, total, ok):
+    finish(
+        c,
+        current,
+        "SUCCEEDED" if ok == total else "PARTIAL" if ok else "FAILED",
+        "ROW_ERRORS" if ok < total else None,
+        ok,
+        total - ok,
+        total,
+    )
+
+
+def import_fixings(task):
+    import_id = task["run_id"]
+    with session() as c:
+        batch = one(
+            c,
+            "SELECT ref_id, original FROM fixing_import_batch WHERE import_id=%s",
+            (import_id,),
+        )
+        ref = fixing_reference(c, batch["ref_id"])
+    records = parse_fixing_csv(batch["original"], ref)
+    with session() as c:
+        current = guarded(c, task)
+        if not current:
+            return
+        with c.cursor() as cursor:
+            cursor.executemany(
+                """INSERT INTO fixing_import_row(import_id,row_no,raw_line,index_id,tenor,observation_date,
+                       raw_value,raw_unit,normalized_value,published_at,source,issue)
+                   VALUES (%(import_id)s,%(row_no)s,%(raw_line)s,%(index_id)s,%(tenor)s,%(observation_date)s,
+                       %(raw_value)s,%(raw_unit)s,%(normalized_value)s,%(published_at)s,%(source)s,%(issue)s)""",
+                (
+                    {
+                        **row,
+                        "import_id": import_id,
+                        "issue": js(row["issues"]) if row["issues"] else None,
+                    }
+                    for row in records
+                ),
+            )
+        if current["lease_until"] < lease_clock(c):
+            # The parent lock excludes renewal while rows are being written.
+            c.rollback()
+            return
+        finish_import(
             c,
             current,
-            "SUCCEEDED" if ok == len(records) else "PARTIAL" if ok else "FAILED",
-            "ROW_ERRORS" if ok < len(records) else None,
-            ok,
-            len(records) - ok,
             len(records),
+            sum(row["normalized_value"] is not None for row in records),
         )
 
 
@@ -364,9 +415,12 @@ def evaluate(task):
 
 def process(task):
     try:
-        {"IMPORT": import_file, "BUILD": build_market, "EVALUATION": evaluate}[
-            task["kind"]
-        ](task)
+        {
+            "IMPORT": import_file,
+            "FIXING_IMPORT": import_fixings,
+            "BUILD": build_market,
+            "EVALUATION": evaluate,
+        }[task["kind"]](task)
     except Exception as exc:
         log.exception("Run %s failed", task["run_id"])
         with session() as c:

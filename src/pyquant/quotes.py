@@ -27,83 +27,92 @@ router = APIRouter()
 HEADER = ["quote_id", "value", "unit", "observed_at", "source"]
 
 
-def parse_csv(original, units):
+def csv_records(original, header):
+    """Yield each CSV record with its physical start line and original text."""
     try:
         text = original.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         raise Problem("INVALID_CSV", "UTF-8のCSVを指定してください") from exc
+    if "\x00" in text:
+        raise Problem("INVALID_CSV", "CSVにNUL文字が含まれています")
     stream = io.StringIO(text, newline="")
     lines = stream.readlines()
     stream.seek(0)
     reader = csv.reader(stream, strict=True)
-    records = []
     try:
-        if next(reader, None) != HEADER:
+        if next(reader, None) != header:
             raise Problem("CSV_HEADER", "ヘッダーが入力規約と一致しません")
+        header_end = reader.line_num
         while True:
             start = reader.line_num
             values = next(reader, None)
             if values is None:
                 break
-            row = {
-                "row_no": start + 1,
-                "raw_line": "".join(lines[start : reader.line_num]).rstrip("\r\n"),
-            }
-            try:
-                if len(values) != 5:
-                    raise Problem("COLUMN_COUNT", "5列が必要です", field="row")
-                key, raw, unit, stamp, source = values
-                if key not in units:
-                    raise Problem(
-                        "UNKNOWN_QUOTE", "B1にクォートがありません", field="quote_id"
-                    )
-                if not source.strip():
-                    raise Problem("MISSING_SOURCE", "情報源が必要です", field="source")
-                if unit != units[key]:
-                    raise Problem(
-                        "UNKNOWN_UNIT",
-                        f"{key} の単位に {units[key]} を指定してください",
-                        field="unit",
-                    )
-                try:
-                    observed = datetime.fromisoformat(stamp)
-                    if observed.utcoffset() is None:
-                        raise ValueError
-                except ValueError:
-                    raise Problem(
-                        "INVALID_TIMESTAMP",
-                        "観測時刻にはオフセットが必要です",
-                        field="observed_at",
-                    )
-                try:
-                    value = Decimal(raw)
-                    if not value.is_finite():
-                        raise ValueError
-                    with localcontext() as ctx:
-                        ctx.prec = max(ctx.prec, len(value.as_tuple().digits))
-                        normalized = value.scaleb(-2 if unit == "%" else -4)
-                    if (
-                        normalized.adjusted() > 131071
-                        or normalized.as_tuple().exponent < -16383
-                    ):
-                        raise ValueError
-                except (DecimalException, ValueError):
-                    raise Problem(
-                        "INVALID_VALUE", "有限の十進値が必要です", field="value"
-                    )
-                row["quote"] = (key, raw, unit, normalized, observed, source)
-            except Problem as exc:
-                issue = exc.body["issues"][0]
-                row["issue"] = {
-                    **issue,
-                    "raw_value": dict(zip(HEADER, values)).get(issue["field"]),
+            yield (
+                {
                     "row_no": start + 1,
-                }
-            records.append(row)
+                    "raw_line": "".join(lines[start : reader.line_num]).rstrip("\r\n"),
+                },
+                values,
+            )
+        if reader.line_num == header_end:
+            raise Problem("EMPTY_CSV", "CSVにデータ行がありません")
     except csv.Error as exc:
         raise Problem("INVALID_CSV", str(exc)) from exc
-    if not records:
-        raise Problem("EMPTY_CSV", "CSVにデータ行がありません")
+
+
+def parse_csv(original, units):
+    records = []
+    for row, values in csv_records(original, HEADER):
+        try:
+            if len(values) != 5:
+                raise Problem("COLUMN_COUNT", "5列が必要です", field="row")
+            key, raw, unit, stamp, source = values
+            if key not in units:
+                raise Problem(
+                    "UNKNOWN_QUOTE", "B1にクォートがありません", field="quote_id"
+                )
+            if not source.strip():
+                raise Problem("MISSING_SOURCE", "情報源が必要です", field="source")
+            if unit != units[key]:
+                raise Problem(
+                    "UNKNOWN_UNIT",
+                    f"{key} の単位に {units[key]} を指定してください",
+                    field="unit",
+                )
+            try:
+                observed = datetime.fromisoformat(stamp)
+                if observed.utcoffset() is None:
+                    raise ValueError
+            except ValueError:
+                raise Problem(
+                    "INVALID_TIMESTAMP",
+                    "観測時刻にはオフセットが必要です",
+                    field="observed_at",
+                )
+            try:
+                value = Decimal(raw)
+                if not value.is_finite():
+                    raise ValueError
+                with localcontext() as ctx:
+                    ctx.prec = max(ctx.prec, len(value.as_tuple().digits))
+                    normalized = value.scaleb(-2 if unit == "%" else -4)
+                if (
+                    normalized.adjusted() > 131071
+                    or normalized.as_tuple().exponent < -16383
+                ):
+                    raise ValueError
+            except (DecimalException, ValueError):
+                raise Problem("INVALID_VALUE", "有限の十進値が必要です", field="value")
+            row["quote"] = (key, raw, unit, normalized, observed, source)
+        except Problem as exc:
+            issue = exc.body["issues"][0]
+            row["issue"] = {
+                **issue,
+                "raw_value": dict(zip(HEADER, values)).get(issue["field"]),
+                "row_no": row["row_no"],
+            }
+        records.append(row)
     return records
 
 

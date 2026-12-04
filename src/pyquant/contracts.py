@@ -41,6 +41,8 @@ class Issue(BaseModel):
 
 class Conflict(BaseModel):
     current_state: str
+    current_version_id: UUID | None = None
+    conflicting_version_id: UUID | None = None
     current_revision: int | None = None
     current_draft_token: UUID | None = None
 

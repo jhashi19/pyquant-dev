@@ -74,9 +74,9 @@ def main():
     seed_parser = sub.add_parser("seed")
     seed_parser.add_argument("--api", default="http://127.0.0.1:8000")
     seed_parser.add_argument("--stage", type=int, choices=(1, 2), default=1)
-    sub.add_parser("worker").add_argument(
-        "--role", choices=["IMPORT", "BUILD", "EVAL"], required=True
-    )
+    from .worker import KINDS
+
+    sub.add_parser("worker").add_argument("--role", choices=list(KINDS), required=True)
     args = parser.parse_args()
     if args.command == "migrate":
         migrate()

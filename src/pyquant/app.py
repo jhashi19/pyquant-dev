@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from psycopg import IntegrityError
 
-from . import jobs, markets, quotes, reference, trades
+from . import fixing_imports, fixings, jobs, markets, quotes, reference, trades
 from .db import Problem, encoded
 from .worker import recover
 
@@ -36,6 +36,8 @@ for router in (
     reference.router,
     trades.router,
     quotes.router,
+    fixing_imports.router,
+    fixings.router,
     markets.router,
     jobs.router,
 ):

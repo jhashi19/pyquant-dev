@@ -25,7 +25,9 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 "${python[@]}" -m uvicorn pyquant.app:app --host 127.0.0.1 --port "$api_port" &
 children+=("$!")
-for role in IMPORT BUILD EVAL; do
+worker_roles=$("${python[@]}" -c 'from pyquant.worker import KINDS; print(*KINDS)')
+read -r -a roles <<< "$worker_roles"
+for role in "${roles[@]}"; do
     "${python[@]}" -m pyquant.cli worker --role "$role" &
     children+=("$!")
 done

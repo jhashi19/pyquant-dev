@@ -1,26 +1,12 @@
 from copy import deepcopy
-from io import BytesIO
 from pathlib import Path
 
 import psycopg
 import pytest
 from helpers import send
 
-from pyquant import cli, db, worker
+from pyquant import db, worker
 from pyquant.reference import BUILD_RULES_2, REF_RULES_2
-
-
-@pytest.fixture
-def seed_stage(client, monkeypatch):
-    def open_request(req, timeout):
-        resp = client.post(
-            req.full_url, content=req.data, headers=dict(req.header_items())
-        )
-        resp.raise_for_status()
-        return BytesIO(resp.content)
-
-    monkeypatch.setattr(cli, "urlopen", open_request)
-    return lambda stage: cli.seed("http://testserver", stage)
 
 
 def test_seed_replays_and_publishes_both_formats(seed_stage):

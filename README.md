@@ -26,7 +26,7 @@ export PYQUANT_DSN='host=127.0.0.1 port=5432 dbname=pyquant_ui user=pyquant_ui'
 scripts/run-local
 ```
 
-起動スクリプトはDBに番号順のSQLマイグレーションを適用し、API、取込・構築・評価ワーカー各1つ、UIを起動する。Ctrl+Cで終了できる。再起動時は同じ `PYQUANT_WHEEL` と `PYQUANT_DSN` を指定する。既存データを保持したまま再起動できる。APIポートは `PYQUANT_API_PORT`、UIポートは `PYQUANT_UI_PORT` で指定できる。
+起動スクリプトはDBに番号順のSQLマイグレーションを適用し、API、市場CSV取込・Fixing取込・構築・評価ワーカー各1つ、UIを起動する。Ctrl+Cで終了できる。再起動時は同じ `PYQUANT_WHEEL` と `PYQUANT_DSN` を指定する。既存データを保持したまま再起動できる。APIポートは `PYQUANT_API_PORT`、UIポートは `PYQUANT_UI_PORT` で指定できる。
 
 旧版で送信済みの取引下書きPATCHは、更新後に同じ操作IDを再送すると409になる。旧版の受付記録では項目の省略と明示的な `null` を区別できないため、取引版を再取得し、未反映の変更があれば新しい操作として保存する。
 
@@ -39,6 +39,38 @@ PYTHONPATH=src .venv/bin/python -m pyquant.cli seed --api http://127.0.0.1:8002
 段階2の後決めIRSの試験には、同じコマンドに `--stage 2` を付けて参照版R2・構築設定B2・価格計算設定P2・実行設定E2を追加する。Step 1aでは、確定レートの時点判定・IRSのPV・開始済みOISの校正をpytestで検証する。
 
 Windowsブラウザで [本人確認用UI](http://localhost:5175) を開く。「版情報」でUIとAPIの完全なGit SHAが対象コミットに一致し、未コミット変更が両方 `false` であることを確認する。APIの入出力仕様は [ローカルAPI](http://localhost:8002/docs) で確認できる。
+
+## Step 1bのFixing管理をAPIから確認する
+
+この受入例は2025年4月18日のSYN-ON（ON）を登録する。専用の空DBと対象コミットのwheelを上の手順で準備し、API・ワーカーの起動前に共通の試験時計を指定する。
+
+```bash
+export PYQUANT_CLOCK_FILE=$(mktemp)
+echo '2025-04-21T09:00:00+09:00' > "$PYQUANT_CLOCK_FILE"
+echo "$PYQUANT_CLOCK_FILE"
+scripts/run-local
+```
+
+別のターミナルで、最後の引数に表示された時計ファイルのパスを指定する。シードはR2・B2・P2・E2を検証・公開する。再現スクリプトはHTTPでCSVを送信し、下書き・確定ごとに時計を進める。再度最初から実行するときは、新しい確認用DBを使う。
+
+```bash
+PYTHONPATH=src .venv/bin/python -m pyquant.cli seed --stage 2 --api http://127.0.0.1:8002
+.venv/bin/python examples/fixing_workflow.py --api http://127.0.0.1:8002 --clock /tmp/表示された時計ファイル
+```
+
+| 操作（パスは `/api/v1` 配下） | 照合する値 |
+|---|---|
+| `POST /fixing-imports` にR2の `ref_id` と `examples/fixing.csv` を送信。202の `Location` をGET | `SUCCEEDED`、原行2、3.65%、正規化値 `"0.0365"`、確定0件 |
+| 10:05に `POST /fixing-versions` で取込ID・行2・前版nullを指定。10:10に `/fixing-versions/{版ID}/confirm` を同じ版のトークン・想定前版nullで実行 | F1を確定。初回メモは版詳細の `history` で確認できる |
+| 12:45に同じ業務キーで公表12:30・7.30%の手入力下書きを作成。前版F1と訂正理由を指定し、13:00に確定 | F2が現行。F1詳細は `SUPERSEDED`、F2詳細の `reason` は訂正理由 |
+| `GET /fixings?as_of=…` の採用版IDから `GET /fixing-versions/{版ID}` を開く | 10:09:59は0件、10:10・12:00・12:59:59はF1、13:00ちょうどはF2。12:00の版から元の取込ID、行2と `raw_line` を取得できる |
+| 365 bpを手入力し、下書きの詳細をGET。照合後に `POST /fixing-versions/{版ID}/discard` で理由を指定 | 正規化値 `"0.0365"` が元CSVと一致。下書きは `DISCARDED` |
+
+各更新はUUIDの `X-Operation-Id` を受け付ける。同じ要求の再送には元の操作IDを使う。選択可能な正常行は `GET /fixing-candidates?selected=false` で取込を横断して検索できる。並行確定・競合版の破棄と原行の再利用は、実PostgreSQLで次のAPI試験を実行すると再現できる。[合成CSV](examples/fixing.csv)・[HTTPでの再現スクリプト](examples/fixing_workflow.py)
+
+```bash
+.venv/bin/python -m pytest -q tests/test_fixing_api.py::test_history_concurrent_correction_and_csv_reuse
+```
 
 ## 順番に画面で確認する
 

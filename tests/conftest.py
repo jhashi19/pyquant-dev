@@ -1,4 +1,5 @@
 import subprocess
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
@@ -8,7 +9,7 @@ from helpers import send
 from workflow import baseline as baseline
 from workflow import flow as flow
 
-from pyquant import db
+from pyquant import cli, db
 from pyquant.app import app
 from pyquant.reference import BUILD_RULES, EXEC_RULES, PRICING_RULES, REF_RULES
 
@@ -132,3 +133,16 @@ def wheel_archive(tmp_path_factory):
     )
     shutil.copy2(root / "requirements.lock", folder / "requirements.lock")
     return next(folder.glob("*.whl"))
+
+
+@pytest.fixture
+def seed_stage(client, monkeypatch):
+    def open_request(req, timeout):
+        resp = client.post(
+            req.full_url, content=req.data, headers=dict(req.header_items())
+        )
+        resp.raise_for_status()
+        return BytesIO(resp.content)
+
+    monkeypatch.setattr(cli, "urlopen", open_request)
+    return lambda stage: cli.seed("http://testserver", stage)

@@ -90,10 +90,10 @@ def rows(c, sql, args=()):
     return c.execute(sql, args).fetchall()
 
 
-def audit(c, target, event, reason=""):
+def audit(c, target, event, reason="", *, recorded_at=None):
     c.execute(
         "INSERT INTO audit(object_id,event,reason,recorded_at) VALUES (%s,%s,%s,%s)",
-        (target, event, reason, now()),
+        (target, event, reason, recorded_at or now()),
     )
 
 

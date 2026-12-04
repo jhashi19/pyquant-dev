@@ -327,6 +327,142 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fixing-imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Import */
+        post: operations["createFixingImport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixing-imports/{import_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Import */
+        get: operations["getFixingImport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixing-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Candidates */
+        get: operations["listFixingCandidates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixing-versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Draft */
+        post: operations["createFixingDraft"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixing-versions/{version_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm */
+        post: operations["confirmFixing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixing-versions/{version_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard */
+        post: operations["discardFixing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Fixings */
+        get: operations["listFixings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixing-versions/{version_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Version */
+        get: operations["getFixingVersion"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/markets": {
         parameters: {
             query?: never;
@@ -723,6 +859,16 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** Body_createFixingImport */
+        Body_createFixingImport: {
+            /** File */
+            file: string;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+        };
         /** Body_createImport */
         Body_createImport: {
             /** File */
@@ -811,6 +957,68 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** Candidate */
+        Candidate: {
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /** Row No */
+            row_no: number;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /** Raw Line */
+            raw_line: string;
+            /** Index Id */
+            index_id: string | null;
+            /** Tenor */
+            tenor: string | null;
+            /** Observation Date */
+            observation_date: string | null;
+            /** Raw Value */
+            raw_value: string | null;
+            /** Raw Unit */
+            raw_unit: string | null;
+            /** Normalized Value */
+            normalized_value: string | null;
+            /** Published At */
+            published_at: string | null;
+            /** Source */
+            source: string | null;
+            /** Issues */
+            issues: components["schemas"]["RowDiagnostic"][];
+            /** Current Version Id */
+            current_version_id: string | null;
+            /** Occupying Version Id */
+            occupying_version_id: string | null;
+            /** Selectable */
+            selectable: boolean;
+        };
+        /** CandidateId */
+        CandidateId: {
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /** Row No */
+            row_no: number;
+        };
+        /** CandidatePage */
+        CandidatePage: {
+            /** Items */
+            items: components["schemas"]["Candidate"][];
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Total */
+            total: number;
+        };
         /** Cashflow */
         Cashflow: {
             /** Event Key */
@@ -856,10 +1064,29 @@ export interface components {
              */
             reason?: string;
         };
+        /** Confirmation */
+        Confirmation: {
+            /**
+             * Draft Token
+             * Format: uuid
+             */
+            draft_token: string;
+            /** Expected Current Version Id */
+            expected_current_version_id: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
         /** Conflict */
         Conflict: {
             /** Current State */
             current_state: string;
+            /** Current Version Id */
+            current_version_id?: string | null;
+            /** Conflicting Version Id */
+            conflicting_version_id?: string | null;
             /** Current Revision */
             current_revision?: number | null;
             /** Current Draft Token */
@@ -976,15 +1203,22 @@ export interface components {
             /** Adjusted Df */
             adjusted_df: number;
         };
-        /** Discard */
-        Discard: {
+        /** CsvDraft */
+        CsvDraft: {
+            /** Previous Version Id */
+            previous_version_id: string | null;
             /**
-             * Draft Token
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Import Id
              * Format: uuid
              */
-            draft_token: string;
-            /** Reason */
-            reason: string;
+            import_id: string;
+            /** Row No */
+            row_no: number;
         };
         /** DiscountNode */
         DiscountNode: {
@@ -995,6 +1229,26 @@ export interface components {
             node_date: string;
             /** Df */
             df: number;
+        };
+        /** DraftReceipt */
+        DraftReceipt: {
+            /**
+             * Fixing Version Id
+             * Format: uuid
+             */
+            fixing_version_id: string;
+            /** Version No */
+            version_no: number;
+            /**
+             * State
+             * @constant
+             */
+            state: "DRAFT";
+            /**
+             * Draft Token
+             * Format: uuid
+             */
+            draft_token: string;
         };
         /** EditTrade */
         EditTrade: {
@@ -1060,10 +1314,214 @@ export interface components {
              */
             recorded_at: string;
         };
+        /** FixingDetail */
+        FixingDetail: {
+            /**
+             * Fixing Version Id
+             * Format: uuid
+             */
+            fixing_version_id: string;
+            /** Version No */
+            version_no: number;
+            /** Previous Version Id */
+            previous_version_id: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "DRAFT" | "CONFIRMED" | "SUPERSEDED" | "DISCARDED";
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "CSV" | "MANUAL";
+            /** Import Id */
+            import_id: string | null;
+            /** Row No */
+            row_no: number | null;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Confirmed At */
+            confirmed_at: string | null;
+            /** Index Id */
+            index_id: string;
+            /** Tenor */
+            tenor: string;
+            /**
+             * Observation Date
+             * Format: date
+             */
+            observation_date: string;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /** Source */
+            source: string;
+            /** Raw Value */
+            raw_value: string;
+            /** Raw Unit */
+            raw_unit: string;
+            /** Normalized Value */
+            normalized_value: string;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Reason */
+            reason: string;
+            /** Discard Reason */
+            discard_reason: string | null;
+            /** Draft Token */
+            draft_token: string | null;
+            /** Current Version Id */
+            current_version_id: string | null;
+            /** Raw Line */
+            raw_line: string | null;
+            /** Version History */
+            version_history: components["schemas"]["VersionEntry"][];
+            /** History */
+            history: components["schemas"]["Event"][];
+            /** Fixing Set Ids */
+            fixing_set_ids: string[];
+            /** Actions */
+            actions: components["schemas"]["Action"][];
+        };
+        /** FixingImport */
+        FixingImport: {
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /** Filename */
+            filename: string;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED";
+            /** Attempt No */
+            attempt_no: number;
+            /** Reason */
+            reason: string | null;
+            /** Target Count */
+            target_count: number;
+            /** Success Count */
+            success_count: number;
+            /** Failed Count */
+            failed_count: number;
+            /** Confirmed Count */
+            confirmed_count: number;
+            /** Rows */
+            rows: components["schemas"]["Candidate"][];
+            /** Related Candidates */
+            related_candidates: components["schemas"]["RelatedCandidates"][];
+        };
+        /** FixingPage */
+        FixingPage: {
+            /** Items */
+            items: components["schemas"]["FixingVersion"][];
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+            /** Total */
+            total: number;
+        };
+        /** FixingVersion */
+        FixingVersion: {
+            /**
+             * Fixing Version Id
+             * Format: uuid
+             */
+            fixing_version_id: string;
+            /** Version No */
+            version_no: number;
+            /** Previous Version Id */
+            previous_version_id: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "DRAFT" | "CONFIRMED" | "SUPERSEDED" | "DISCARDED";
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "CSV" | "MANUAL";
+            /** Import Id */
+            import_id: string | null;
+            /** Row No */
+            row_no: number | null;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Confirmed At */
+            confirmed_at: string | null;
+            /** Index Id */
+            index_id: string;
+            /** Tenor */
+            tenor: string;
+            /**
+             * Observation Date
+             * Format: date
+             */
+            observation_date: string;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /** Source */
+            source: string;
+            /** Raw Value */
+            raw_value: string;
+            /** Raw Unit */
+            raw_unit: string;
+            /** Normalized Value */
+            normalized_value: string;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Reason */
+            reason: string;
+            /** Discard Reason */
+            discard_reason: string | null;
+            /** Draft Token */
+            draft_token: string | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** ImportReceipt */
+        ImportReceipt: {
+            /**
+             * Import Id
+             * Format: uuid
+             */
+            import_id: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "QUEUED";
         };
         /** Issue */
         Issue: {
@@ -1176,6 +1634,41 @@ export interface components {
             artifact_sha256: string;
             /** Lock Sha256 */
             lock_sha256: string;
+        };
+        /** ManualDraft */
+        ManualDraft: {
+            /** Previous Version Id */
+            previous_version_id: string | null;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+            /**
+             * Ref Id
+             * Format: uuid
+             */
+            ref_id: string;
+            /** Index Id */
+            index_id: string;
+            /** Tenor */
+            tenor: string;
+            /**
+             * Observation Date
+             * Format: date
+             */
+            observation_date: string;
+            /** Value */
+            value: string;
+            /** Unit */
+            unit: string;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Source */
+            source: string;
         };
         /** MarketDetail */
         MarketDetail: {
@@ -1590,6 +2083,20 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** RelatedCandidates */
+        RelatedCandidates: {
+            /** Index Id */
+            index_id: string;
+            /** Tenor */
+            tenor: string;
+            /**
+             * Observation Date
+             * Format: date
+             */
+            observation_date: string;
+            /** Candidates */
+            candidates: components["schemas"]["CandidateId"][];
+        };
         /** Replacement */
         Replacement: {
             /** Expected Revision */
@@ -1608,6 +2115,22 @@ export interface components {
         Revision: {
             /** Expected Revision */
             expected_revision: number;
+        };
+        /** RowDiagnostic */
+        RowDiagnostic: {
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "WARNING" | "ERROR";
+            /** Code */
+            code: string;
+            /** Field */
+            field: string;
+            /** Message */
+            message: string;
+            /** Raw Value */
+            raw_value: string | null;
         };
         /** SettingInput */
         SettingInput: {
@@ -1688,6 +2211,24 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** TransitionReceipt */
+        TransitionReceipt: {
+            /**
+             * Fixing Version Id
+             * Format: uuid
+             */
+            fixing_version_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "CONFIRMED" | "DISCARDED";
+            /**
+             * Server Time
+             * Format: date-time
+             */
+            server_time: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -1700,6 +2241,59 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VersionEntry */
+        VersionEntry: {
+            /**
+             * Fixing Version Id
+             * Format: uuid
+             */
+            fixing_version_id: string;
+            /** Version No */
+            version_no: number;
+            /** Previous Version Id */
+            previous_version_id: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "DRAFT" | "CONFIRMED" | "SUPERSEDED" | "DISCARDED";
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "CSV" | "MANUAL";
+            /** Import Id */
+            import_id: string | null;
+            /** Row No */
+            row_no: number | null;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+            /** Confirmed At */
+            confirmed_at: string | null;
+        };
+        /** Discard */
+        pyquant__fixing_contracts__Discard: {
+            /**
+             * Draft Token
+             * Format: uuid
+             */
+            draft_token: string;
+            /** Reason */
+            reason: string;
+        };
+        /** Discard */
+        pyquant__trades__Discard: {
+            /**
+             * Draft Token
+             * Format: uuid
+             */
+            draft_token: string;
+            /** Reason */
+            reason: string;
         };
     };
     responses: never;
@@ -2297,7 +2891,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Discard"];
+                "application/json": components["schemas"]["pyquant__trades__Discard"];
             };
         };
         responses: {
@@ -2452,6 +3046,504 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    createFixingImport: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Operation-Id": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_createFixingImport"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportReceipt"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    getFixingImport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixingImport"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    listFixingCandidates: {
+        parameters: {
+            query?: {
+                index_id?: string | null;
+                tenor?: string | null;
+                observation_date_from?: string | null;
+                observation_date_to?: string | null;
+                import_id?: string | null;
+                selected?: boolean | null;
+                page_number?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CandidatePage"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    createFixingDraft: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Operation-Id": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CsvDraft"] | components["schemas"]["ManualDraft"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftReceipt"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    confirmFixing: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Operation-Id": string;
+            };
+            path: {
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Confirmation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransitionReceipt"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    discardFixing: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-Operation-Id": string;
+            };
+            path: {
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["pyquant__fixing_contracts__Discard"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransitionReceipt"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    listFixings: {
+        parameters: {
+            query?: {
+                index_id?: string | null;
+                tenor?: string | null;
+                observation_date_from?: string | null;
+                observation_date_to?: string | null;
+                state?: ("DRAFT" | "CONFIRMED" | "SUPERSEDED" | "DISCARDED") | null;
+                as_of?: string | null;
+                page_number?: number;
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixingPage"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
+    getFixingVersion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FixingDetail"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };
