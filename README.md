@@ -36,6 +36,8 @@ scripts/run-local
 PYTHONPATH=src .venv/bin/python -m pyquant.cli seed --api http://127.0.0.1:8002
 ```
 
+段階2の後決めIRSの試験には、同じコマンドに `--stage 2` を付けて参照版R2・構築設定B2・価格計算設定P2・実行設定E2を追加する。Step 1aでは、確定レートの時点判定・IRSのPV・開始済みOISの校正をpytestで検証する。
+
 Windowsブラウザで [本人確認用UI](http://localhost:5175) を開く。「版情報」でUIとAPIの完全なGit SHAが対象コミットに一致し、未コミット変更が両方 `false` であることを確認する。APIの入出力仕様は [ローカルAPI](http://localhost:8002/docs) で確認できる。
 
 ## 順番に画面で確認する

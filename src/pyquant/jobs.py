@@ -71,7 +71,9 @@ class Cancel(BaseModel):
 def context_detail(c, id):
     ctx = one(
         c,
-        "SELECT c.*,m.build_setting_id,m.stopped_at FROM context c JOIN market m USING(market_id) WHERE context_id=%s",
+        """SELECT c.*,m.build_setting_id,m.stopped_at,
+            (SELECT count(*) FROM fixing_member f WHERE f.fixing_set_id=c.fixing_set_id) AS fixing_count
+            FROM context c JOIN market m USING(market_id) WHERE context_id=%s""",
         (id,),
     )
     existing = c.execute(
@@ -85,7 +87,6 @@ def context_detail(c, id):
             "SELECT trade_id,trade_version_id,collateral_ccy FROM context_member WHERE context_id=%s ORDER BY trade_id",
             (id,),
         ),
-        "fixing_count": 0,
         "submitted_job_id": existing["job_id"] if existing else None,
         "warnings": ["MARKET_STOPPED"] if ctx["stopped_at"] else [],
     }
@@ -147,7 +148,12 @@ def confirm(request: Request, body: PvInput):
             (body.pricing_setting_id, "PRICING"),
             (body.execution_setting_id, "EXECUTION"),
         ]:
-            setting(c, sid, kind)
+            config = setting(c, sid, kind)
+            if kind == "PRICING" and config["rules"]["model"] != "DISCOUNT_BOND_Z":
+                raise Problem(
+                    "INVALID_SETTING",
+                    "割引債PVに対応する価格計算設定を指定してください",
+                )
         if body.report_ccy not in (None, "JPY"):
             raise Problem("INVALID_REPORT_CCY", "段階1はJPYに対応します")
         members = []
@@ -161,6 +167,10 @@ def confirm(request: Request, body: PvInput):
                     "NO_ELIGIBLE_TRADE",
                     "指定時点にコミット済みの取引版がありません",
                     field="trade_ids",
+                )
+            if t["product"] != "DISCOUNT_BOND":
+                raise Problem(
+                    "UNSUPPORTED_PRODUCT", "この評価ワーカーは割引債に対応しています"
                 )
             dates = {
                 r["event_key"]: r["payment_date"]

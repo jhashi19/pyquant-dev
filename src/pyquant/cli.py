@@ -4,10 +4,17 @@ from urllib.request import Request, urlopen
 from uuid import NAMESPACE_URL, uuid5
 
 from .db import migrate
-from .reference import BUILD_RULES, EXEC_RULES, PRICING_RULES, REF_RULES
+from .reference import (
+    BUILD_RULES,
+    EXEC_RULES,
+    PRICING_RULES,
+    REF_RULES,
+    REF_RULES_2,
+    SETTINGS_2,
+)
 
 
-def seed(base):
+def seed(base, stage=1):
     def send(path, body=None):
         data = json.dumps(body, sort_keys=True).encode() if body is not None else None
         key = uuid5(NAMESPACE_URL, path + str(data))
@@ -23,30 +30,32 @@ def seed(base):
         "/reference-sets",
         {
             "set_key": "STANDARD",
-            "version_no": 1,
+            "version_no": stage,
             "valid_from": "2020-01-01T00:00:00+09:00",
-            "rules": REF_RULES,
-            "reason": "段階1の合成参照データ",
+            "rules": REF_RULES if stage == 1 else REF_RULES_2,
+            "reason": f"段階{stage}の合成参照データ",
         },
     )
     rid = ref["ref_id"]
     send(f"/reference-sets/{rid}/validate", {})
     send(f"/reference-sets/{rid}/publish", {})
-    print("R1", rid)
-    for kind, key, rules in [
-        ("BUILD", "B1", BUILD_RULES),
-        ("PRICING", "P1", PRICING_RULES),
-        ("EXECUTION", "E1", EXEC_RULES),
-    ]:
+    print(f"R{stage}", rid)
+    settings = (
+        {"BUILD": BUILD_RULES, "PRICING": PRICING_RULES, "EXECUTION": EXEC_RULES}
+        if stage == 1
+        else SETTINGS_2
+    )
+    for kind, rules in settings.items():
+        key = f"{kind[0]}{stage}"
         result = send(
             "/settings",
             {
                 "kind": kind,
                 "setting_key": key,
-                "version_no": 1,
+                "version_no": stage,
                 "ref_id": rid,
                 "rules": rules,
-                "reason": "段階1の合成設定",
+                "reason": f"段階{stage}の合成設定",
             },
         )
         sid = result["setting_id"]
@@ -62,7 +71,9 @@ def main():
         "prepare-restored-db",
         help="Expire runtime registrations in a newly restored offline database",
     )
-    sub.add_parser("seed").add_argument("--api", default="http://127.0.0.1:8000")
+    seed_parser = sub.add_parser("seed")
+    seed_parser.add_argument("--api", default="http://127.0.0.1:8000")
+    seed_parser.add_argument("--stage", type=int, choices=(1, 2), default=1)
     sub.add_parser("worker").add_argument(
         "--role", choices=["IMPORT", "BUILD", "EVAL"], required=True
     )
@@ -74,7 +85,7 @@ def main():
 
         prepare_restored_db()
     elif args.command == "seed":
-        seed(args.api)
+        seed(args.api, args.stage)
     else:
         from .worker import work
 

@@ -1,11 +1,14 @@
+from datetime import date, time
+from math import isfinite
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Request
 from pydantic import AwareDatetime, BaseModel, Field
 
 from .contracts import LogicVersion, ReferenceDetail, ReferencePage
-from .db import Problem, audit, js, now, one, page, rows, session, write
+from .db import Problem, audit, encoded, js, now, one, page, rows, session, write
 from .version import version
 
 router = APIRouter()
@@ -38,6 +41,77 @@ PRICING_RULES = {
     "settlement": "VALUATION_DATE",
 }
 EXEC_RULES = {"aggregation": "ORIGINAL_CCY", "report_ccys": ["JPY"]}
+
+# The synthetic index uses the same business calendar for observation and publication.
+OVERNIGHT_INDEX = {
+    "index_id": "SYN-ON",
+    "tenor": "ON",
+    "ccy": "JPY",
+    "day_count": "ACT/365F",
+    "observation_calendar": "SYN-JPY",
+    "publication_calendar": "SYN-JPY",
+    "publication_lag_business_days": 1,
+    "publication_time": "10:00",
+    "timezone": "Asia/Tokyo",
+    "source": "SYNTHETIC",
+}
+REF_RULES_2 = {
+    **REF_RULES,
+    "indices": [*REF_RULES["indices"], "SYN-ON"],
+    "scopes": [*REF_RULES["scopes"], {"scope": "JPY_IRS_SYN"}],
+    "index_conventions": {"SYN-ON": OVERNIGHT_INDEX},
+    "coupon_rules": {
+        "SYN-365-P1": {
+            "day_count": "ACT/365F",
+            "calendar": "SYN-JPY",
+            "business_day_rule": "MODIFIED_FOLLOWING",
+            "payment_lag_business_days": 1,
+            "lookback": 0,
+            "lockout": 0,
+            "observation_shift": 0,
+        }
+    },
+}
+BUILD_RULES_2 = {
+    "format_version": 2,
+    "scope": "JPY_IRS_SYN",
+    "cf_ccy": "JPY",
+    "collateral_ccy": "JPY",
+    "qa_tolerance_bp": 0.000001,
+    "units": {"JPY-OIS-SYN": "%", "SYN-ON-1D": "%", "JPY-OIS-STARTED-SYN": "%"},
+    "components": {
+        "JPY_DISCOUNT": {
+            "type": "SINGLE_PERIOD_OIS",
+            "index_id": "SYN-ON",
+            "quotes": {
+                "JPY-OIS-SYN": ["2025-04-22", "2026-04-21"],
+                "JPY-OIS-STARTED-SYN": ["2025-04-18", "2025-04-22"],
+            },
+        },
+        "SYN_ON_FORECAST": {
+            "type": "SIMPLE_DEPOSIT",
+            "index_id": "SYN-ON",
+            "tenor": "ON",
+            "quotes": {"SYN-ON-1D": ["2025-04-21", "2025-04-22"]},
+        },
+    },
+    "interpolation": "LOG_LINEAR_DF",
+    "extrapolation": "ERROR",
+}
+PRICING_RULES_2 = {
+    "format_version": 2,
+    "model": "OVERNIGHT_IRS",
+    "ex_cf": True,
+    "coupon_rule": "SYN-365-P1",
+    "spread_method": "SIMPLE",
+    "valuation_date_what_if": "CARRY",
+}
+EXEC_RULES_2 = {**EXEC_RULES, "format_version": 2, "period_cf_fx": "COMPARE_DATE"}
+SETTINGS_2 = {
+    "BUILD": BUILD_RULES_2,
+    "PRICING": PRICING_RULES_2,
+    "EXECUTION": EXEC_RULES_2,
+}
 
 
 class RefInput(BaseModel):
@@ -130,14 +204,43 @@ def create_ref(request: Request, body: RefInput):
     return write(request, body, 201, create)
 
 
+def validate_overnight_conventions(r):
+    index = r["index_conventions"]["SYN-ON"]
+    if (
+        not isinstance(index["source"], str)
+        or not index["source"].strip()
+        or time.fromisoformat(index["publication_time"]).tzinfo is not None
+    ):
+        raise ValueError("invalid publication convention")
+    ZoneInfo(index["timezone"])
+    for key in (
+        "index_id",
+        "tenor",
+        "ccy",
+        "day_count",
+        "publication_lag_business_days",
+    ):
+        if index[key] != OVERNIGHT_INDEX[key]:
+            raise ValueError("unsupported index")
+    rule = r["coupon_rules"]["SYN-365-P1"]
+    if (
+        index["observation_calendar"] != r["calendar"]["key"]
+        or index["publication_calendar"] != r["calendar"]["key"]
+        or rule != REF_RULES_2["coupon_rules"]["SYN-365-P1"]
+        or rule["calendar"] != r["calendar"]["key"]
+        or "SYN-ON" not in r["indices"]
+        or "JPY" not in r["currencies"]
+        or {"scope": "JPY_IRS_SYN"} not in r["scopes"]
+    ):
+        raise ValueError("invalid overnight reference data")
+
+
 def transition_ref(c, id, initial, target):
     ref = one(c, "SELECT * FROM reference_set WHERE ref_id=%s FOR UPDATE", (id,))
     if ref["state"] != initial:
         raise Problem("INVALID_STATE", "参照版の状態を確認してください", 409)
     r = ref["rules"]
     try:
-        from datetime import date
-
         valid = all(
             isinstance(r[k], list) and r[k]
             for k in (
@@ -154,6 +257,8 @@ def transition_ref(c, id, initial, target):
         ) <= date.fromisoformat(r["calendar"]["end"])
         if not valid or not isinstance(r["calendar"]["holidays"], list):
             raise ValueError("invalid reference data")
+        if "index_conventions" in r or "coupon_rules" in r:
+            validate_overnight_conventions(r)
     except (KeyError, TypeError, ValueError):
         raise Problem("INVALID_REFERENCE", "参照データの構成または日付が不正です")
     audit(c, id, target)
@@ -218,6 +323,40 @@ def create_setting(request: Request, body: SettingInput):
     )
 
 
+def valid_overnight_setting(kind, rules, ref):
+    if "SYN-ON" not in ref.get("index_conventions", {}):
+        return False
+    if kind != "BUILD":
+        return rules == SETTINGS_2[kind]
+    # Instrument roles and quote units define the supported format. Dates and
+    # QA tolerance belong to the published build version.
+    try:
+        tolerance = rules["qa_tolerance_bp"]
+        if not isfinite(tolerance) or tolerance < 0:
+            return False
+        for key in BUILD_RULES_2.keys() - {"qa_tolerance_bp", "components"}:
+            if rules[key] != BUILD_RULES_2[key]:
+                return False
+        if rules["components"].keys() != BUILD_RULES_2["components"].keys():
+            return False
+        for key, template in BUILD_RULES_2["components"].items():
+            component = rules["components"][key]
+            periods = component["quotes"]
+            if any(
+                component[field] != template[field]
+                for field in template.keys() - {"quotes"}
+            ):
+                return False
+            if periods.keys() != template["quotes"].keys():
+                return False
+            for start, end in periods.values():
+                if date.fromisoformat(start) >= date.fromisoformat(end):
+                    return False
+        return True
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 @router.post("/settings/{setting_id}/publish", operation_id="publishSetting")
 def publish_setting(request: Request, setting_id: UUID):
     def publish(c):
@@ -231,16 +370,20 @@ def publish_setting(request: Request, setting_id: UUID):
         }[current["kind"]]
         if current["state"] != "DRAFT":
             raise Problem("INVALID_STATE", "下書きの設定を指定してください", 409)
-        if (
-            get_ref(c, current["ref_id"])["state"] != "PUBLISHED"
-            or not template.keys() <= current["rules"].keys()
-        ):
+        ref = get_ref(c, current["ref_id"])
+        rules = current["rules"]
+        if ref["state"] != "PUBLISHED":
             raise Problem("INVALID_SETTING", "設定または参照版が不足しています")
-        if current["kind"] == "BUILD":
+        if "format_version" in rules:
+            if not valid_overnight_setting(current["kind"], rules, ref):
+                raise Problem(
+                    "INVALID_SETTING",
+                    "後決めIRSの設定形式と対応する参照版を確認してください",
+                )
+        elif not template.keys() <= rules.keys():
+            raise Problem("INVALID_SETTING", "設定または参照版が不足しています")
+        elif current["kind"] == "BUILD":
             r = current["rules"]
-            from datetime import date
-            from math import isfinite
-
             try:
                 valid = (
                     r["units"] == template["units"]
@@ -267,12 +410,23 @@ def publish_setting(request: Request, setting_id: UUID):
 @router.get("/fixing-sets/{fixing_set_id}", operation_id="getFixingSet")
 def fixing(fixing_set_id: UUID):
     with session() as c:
+        members = rows(
+            c,
+            """SELECT k.index_id,k.tenor,k.observation_date,v.fixing_version_id,
+                v.normalized_value,v.published_at,v.confirmed_at,v.source_kind,v.import_id,v.row_no
+            FROM fixing_member m JOIN fixing_key k USING(fixing_key_id)
+            JOIN fixing_version v USING(fixing_version_id)
+            WHERE m.fixing_set_id=%s ORDER BY k.index_id,k.tenor,k.observation_date""",
+            (fixing_set_id,),
+        )
         return {
             **one(
-                c, "SELECT * FROM fixing_set WHERE fixing_set_id=%s", (fixing_set_id,)
+                c,
+                "SELECT fixing_set_id,cutoff FROM fixing_set WHERE fixing_set_id=%s",
+                (fixing_set_id,),
             ),
-            "count": 0,
-            "members": [],
+            "count": len(members),
+            "members": encoded(members),
         }
 
 

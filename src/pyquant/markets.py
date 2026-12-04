@@ -127,8 +127,9 @@ def detail(c, id):
             continue
         lineage = one(
             c,
-            """SELECT r.logic_id AS build_logic_id,m.fixing_set_id FROM build b JOIN run r ON r.run_id=b.build_attempt_id
-            JOIN market m USING(market_id) WHERE build_attempt_id=%s""",
+            """SELECT r.logic_id AS build_logic_id,b.fixing_set_id,
+                (SELECT count(*) FROM fixing_member f WHERE f.fixing_set_id=b.fixing_set_id) AS fixing_count
+            FROM build b JOIN run r ON r.run_id=b.build_attempt_id WHERE build_attempt_id=%s""",
             (a["build_attempt_id"],),
         )
         parent = a["parent_artifact_id"]
@@ -149,7 +150,6 @@ def detail(c, id):
                 **a,
                 **lineage,
                 "state": "BUILT",
-                "fixing_count": 0,
                 "day_count": "ACT/365F",
                 "interpolation": "LOG_LINEAR_DF" if not parent else "CONSTANT_Z",
                 "start_date": a["origin"],
@@ -268,6 +268,11 @@ def create_market(request: Request, body: NewMarket):
     def create(c):
         ref = get_ref(c, body.ref_id)
         b = setting(c, body.build_setting_id, "BUILD")
+        if b["rules"].get("format_version") == 2:
+            raise Problem(
+                "INVALID_SETTING",
+                "この構築ワーカーは割引債用の構築設定に対応しています",
+            )
         if (
             ref["state"] != "PUBLISHED"
             or {"scope": body.scope} not in ref["scopes"]
@@ -416,7 +421,7 @@ def get_build(build_attempt_id: UUID):
     with session() as c:
         b = one(
             c,
-            """SELECT b.*,r.status,r.reason,r.logic_id AS build_logic_id,m.fixing_set_id,m.ref_id,m.build_setting_id
+            """SELECT b.*,r.status,r.reason,r.logic_id AS build_logic_id,m.ref_id,m.build_setting_id
           FROM build b JOIN run r ON r.run_id=b.build_attempt_id JOIN market m USING(market_id) WHERE build_attempt_id=%s""",
             (build_attempt_id,),
         )
