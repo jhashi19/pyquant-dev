@@ -205,9 +205,18 @@ def create_ref(request: Request, body: RefInput):
 
 
 def validate_overnight_conventions(r):
+    if (
+        r.keys() != REF_RULES_2.keys()
+        or r["calendar"].keys() != REF_RULES_2["calendar"].keys()
+        or r["index_conventions"].keys() != REF_RULES_2["index_conventions"].keys()
+        or r["coupon_rules"].keys() != REF_RULES_2["coupon_rules"].keys()
+    ):
+        raise ValueError("unsupported overnight reference fields")
     index = r["index_conventions"]["SYN-ON"]
     if (
-        not isinstance(index["source"], str)
+        index.keys() != OVERNIGHT_INDEX.keys()
+        or type(index["publication_lag_business_days"]) is not int
+        or not isinstance(index["source"], str)
         or not index["source"].strip()
         or time.fromisoformat(index["publication_time"]).tzinfo is not None
     ):
@@ -227,6 +236,15 @@ def validate_overnight_conventions(r):
         index["observation_calendar"] != r["calendar"]["key"]
         or index["publication_calendar"] != r["calendar"]["key"]
         or rule != REF_RULES_2["coupon_rules"]["SYN-365-P1"]
+        or any(
+            type(rule[key]) is not int
+            for key in (
+                "payment_lag_business_days",
+                "lookback",
+                "lockout",
+                "observation_shift",
+            )
+        )
         or rule["calendar"] != r["calendar"]["key"]
         or "SYN-ON" not in r["indices"]
         or "JPY" not in r["currencies"]
@@ -257,9 +275,9 @@ def transition_ref(c, id, initial, target):
         ) <= date.fromisoformat(r["calendar"]["end"])
         if not valid or not isinstance(r["calendar"]["holidays"], list):
             raise ValueError("invalid reference data")
-        if "index_conventions" in r or "coupon_rules" in r:
+        if "index_conventions" in r or "coupon_rules" in r or "SYN-ON" in r["indices"]:
             validate_overnight_conventions(r)
-    except (KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         raise Problem("INVALID_REFERENCE", "参照データの構成または日付が不正です")
     audit(c, id, target)
     return one(
@@ -324,15 +342,25 @@ def create_setting(request: Request, body: SettingInput):
 
 
 def valid_overnight_setting(kind, rules, ref):
-    if "SYN-ON" not in ref.get("index_conventions", {}):
+    if (
+        "SYN-ON" not in ref.get("index_conventions", {})
+        or rules.keys() != SETTINGS_2[kind].keys()
+        or type(rules["format_version"]) is not int
+    ):
         return False
-    if kind != "BUILD":
-        return rules == SETTINGS_2[kind]
+    if kind == "PRICING":
+        return rules == PRICING_RULES_2 and rules["ex_cf"] is True
+    if kind == "EXECUTION":
+        return rules == EXEC_RULES_2
     # Instrument roles and quote units define the supported format. Dates and
     # QA tolerance belong to the published build version.
     try:
         tolerance = rules["qa_tolerance_bp"]
-        if not isfinite(tolerance) or tolerance < 0:
+        if (
+            type(tolerance) not in (int, float)
+            or not isfinite(tolerance)
+            or tolerance < 0
+        ):
             return False
         for key in BUILD_RULES_2.keys() - {"qa_tolerance_bp", "components"}:
             if rules[key] != BUILD_RULES_2[key]:
@@ -341,6 +369,8 @@ def valid_overnight_setting(kind, rules, ref):
             return False
         for key, template in BUILD_RULES_2["components"].items():
             component = rules["components"][key]
+            if component.keys() != template.keys():
+                return False
             periods = component["quotes"]
             if any(
                 component[field] != template[field]
@@ -349,7 +379,10 @@ def valid_overnight_setting(kind, rules, ref):
                 return False
             if periods.keys() != template["quotes"].keys():
                 return False
-            for start, end in periods.values():
+            for period in periods.values():
+                if not isinstance(period, list) or len(period) != 2:
+                    return False
+                start, end = period
                 if date.fromisoformat(start) >= date.fromisoformat(end):
                     return False
         return True
@@ -413,7 +446,7 @@ def fixing(fixing_set_id: UUID):
         members = rows(
             c,
             """SELECT k.index_id,k.tenor,k.observation_date,v.fixing_version_id,
-                v.normalized_value,v.published_at,v.confirmed_at,v.source_kind,v.import_id,v.row_no
+                trim_scale(v.normalized_value) AS normalized_value,v.published_at,v.confirmed_at,v.source_kind,v.import_id,v.row_no
             FROM fixing_member m JOIN fixing_key k USING(fixing_key_id)
             JOIN fixing_version v USING(fixing_version_id)
             WHERE m.fixing_set_id=%s ORDER BY k.index_id,k.tenor,k.observation_date""",

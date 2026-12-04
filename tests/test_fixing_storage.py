@@ -1,10 +1,12 @@
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 
 import psycopg
 import pytest
+from helpers import send
 
-from pyquant import cli, db
+from pyquant import cli, db, worker
 from pyquant.reference import BUILD_RULES_2, REF_RULES_2
 
 
@@ -44,6 +46,67 @@ def test_seed_replays_and_publishes_both_formats(seed_stage):
         assert db.one(c, "SELECT count(*) AS n FROM reference_set")["n"] == 2
 
 
+def test_reject_unsupported_reference_and_build_rules(client, seed_stage):
+    seed_stage(2)
+    with db.session() as c:
+        ref = str(db.one(c, "SELECT ref_id FROM reference_set")["ref_id"])
+    cases = [
+        (("index_conventions", "SYN-ON", "publication_lag_business_days"), True),
+        (("index_conventions", "SYN-ON", "unexpected"), 1),
+        (("index_conventions", "BOGUS"), "junk"),
+        (("coupon_rules", "EXTRA"), 123),
+        (("coupon_rules", "SYN-365-P1", "lookback"), False),
+        (("qa_tolerance_bp",), False),
+        (("unexpected_key",), "x"),
+        (("components", "JPY_DISCOUNT", "unexpected_key"), "x"),
+    ]
+    for number, (path, value) in enumerate(cases, 3):
+        is_ref = path[0] in {"index_conventions", "coupon_rules"}
+        rules = deepcopy(REF_RULES_2 if is_ref else BUILD_RULES_2)
+        parent = rules
+        for part in path[:-1]:
+            parent = parent[part]
+        parent[path[-1]] = value
+        payload = {"version_no": number, "rules": rules, "reason": "検証"}
+        if is_ref:
+            payload["valid_from"] = "2025-04-01T00:00:00+09:00"
+            created = send(client, "/reference-sets", payload)
+            assert created.status_code == 201
+            response = send(
+                client, f"/reference-sets/{created.json()['ref_id']}/validate"
+            )
+        else:
+            payload.update(kind="BUILD", setting_key="B", ref_id=ref)
+            created = send(client, "/settings", payload)
+            assert created.status_code == 201
+            response = send(client, f"/settings/{created.json()['setting_id']}/publish")
+        assert response.status_code == 422, path
+        assert response.json()["code"] == (
+            "INVALID_REFERENCE" if is_ref else "INVALID_SETTING"
+        )
+
+
+def test_list_and_recover_fixing_import(client):
+    with db.session() as c:
+        run = db.one(
+            c,
+            """INSERT INTO run(kind,status,requested_at,attempt_no,lease_until)
+                         VALUES ('FIXING_IMPORT','RUNNING',now(),3,now()-interval '1 minute')
+                         RETURNING run_id""",
+        )["run_id"]
+    worker.recover()
+    for query in ("", "?kind=FIXING_IMPORT"):
+        response = client.get("/api/v1/runs" + query)
+        assert response.status_code == 200
+        (row,) = response.json()["items"]
+        assert row["run_id"] == str(run)
+        assert (row["count_unit"], row["display_state"], row["reason"]) == (
+            "ROW",
+            "FAILED",
+            "IMPORT_LEASE_EXPIRED",
+        )
+
+
 def test_fixing_history_members_and_csv_reuse(client, seed_stage):
     seed_stage(2)
     with db.session() as c:
@@ -66,7 +129,7 @@ def test_fixing_history_members_and_csv_reuse(client, seed_stage):
             """INSERT INTO fixing_import_row(import_id,row_no,raw_line,index_id,tenor,observation_date,
                      raw_value,raw_unit,normalized_value,published_at,source)
                      VALUES (%s,2,'synthetic','SYN-ON','ON','2025-04-18',
-                     '3.65','%%',0.0365,'2025-04-21 10:00+09','SYNTHETIC')""",
+                     '3.65','%%',0.0365000,'2025-04-21 10:00+09','SYNTHETIC')""",
             (batch,),
         )
 
@@ -86,7 +149,7 @@ def test_fixing_history_members_and_csv_reuse(client, seed_stage):
                     batch if csv else None,
                     2 if csv else None,
                     "3.65" if csv else "7.30",
-                    "0.0365" if csv else "0.073",
+                    "0.0365000" if csv else "0.073",
                     "2025-04-21 10:00+09" if csv else "2025-04-21 12:30+09",
                     "2025-04-21 10:05+09" if csv else "2025-04-21 12:45+09",
                     "" if csv else "訂正",
@@ -100,6 +163,11 @@ def test_fixing_history_members_and_csv_reuse(client, seed_stage):
                 (stamp, version),
             )
 
+        with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+            c.execute("DELETE FROM fixing_key WHERE fixing_key_id=%s", (key,))
+        with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+            c.execute("INSERT INTO fixing_set(cutoff) VALUES (now())")
+            c.execute("DELETE FROM fixing_set")
         discarded = draft(1)
         with pytest.raises(psycopg.errors.UniqueViolation), c.transaction():
             draft(2)
@@ -112,6 +180,16 @@ def test_fixing_history_members_and_csv_reuse(client, seed_stage):
         with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
             confirm(f1, "2025-04-21 09:59+09")
         confirm(f1, "2025-04-21 10:10+09")
+        with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+            c.execute(
+                "UPDATE fixing_key SET current_version_id=NULL WHERE fixing_key_id=%s",
+                (key,),
+            )
+        with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+            c.execute(
+                "UPDATE fixing_version SET state='SUPERSEDED' WHERE fixing_version_id=%s",
+                (f1,),
+            )
         old_set = db.one(
             c,
             """INSERT INTO fixing_set(cutoff,sealed) VALUES
@@ -153,6 +231,7 @@ def test_fixing_history_members_and_csv_reuse(client, seed_stage):
     assert frozen["count"] == 1
     assert frozen["members"][0]["fixing_version_id"] == str(f1)
     assert frozen["members"][0]["row_no"] == 2
+    assert frozen["members"][0]["normalized_value"] == "0.0365"
 
 
 def test_migrate_populated_stage_one(database):
@@ -198,7 +277,26 @@ def test_migrate_populated_stage_one(database):
                 INSERT INTO build SELECT run_id,market_id,1,ARRAY['JPY_DISCOUNT'] FROM r,m""",
             (ref, ref, original["fixing_set_id"]),
         )
-        for path in migrations[3:]:
+        for path in migrations[3:5]:
+            c.execute(path.read_text())
+        # 005 admitted this incomplete historical version. 006 must identify it
+        # and roll back, leaving the existing bond and its payments intact.
+        upgrade = migrations[5].read_text()
+        with (
+            pytest.raises(
+                psycopg.errors.CheckViolation, match="complete fixed and floating terms"
+            ),
+            c.transaction(),
+        ):
+            c.execute(
+                """INSERT INTO trade_version(product,version_state,committed_at,ref_id,effective_from,
+                       notional,trade_date,book_key,cf_ccy,collateral_ccy)
+                       SELECT 'IRS','SUPERSEDED',committed_at,ref_id,effective_from,notional,trade_date,
+                       book_key,cf_ccy,collateral_ccy FROM trade_version WHERE trade_version_id=%s""",
+                (trade,),
+            )
+            c.execute(upgrade)
+        for path in migrations[5:]:
             c.execute(path.read_text())
         row = db.one(c, "SELECT * FROM payment WHERE trade_version_id=%s", (trade,))
         assert (row["amount"], row["leg"], row["period_no"]) == (1000000, None, None)
@@ -214,9 +312,9 @@ def test_migrate_populated_stage_one(database):
         )
 
 
-def test_irs_commit_and_trial_observation(flow, baseline, seed_stage):
+@pytest.fixture
+def irs_draft(seed_stage):
     seed_stage(2)
-    _, _, market = baseline
     with db.session() as c:
         rid = db.one(c, "SELECT ref_id FROM reference_set WHERE version_no=2")["ref_id"]
         trade = db.one(
@@ -227,12 +325,10 @@ def test_irs_commit_and_trial_observation(flow, baseline, seed_stage):
             (rid,),
         )
         vid, tid = trade["trade_version_id"], trade["trade_id"]
-        commit_trade = "UPDATE trade_version SET version_state='COMMITTED', committed_at=now() WHERE trade_version_id=%s"
-        with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
-            c.execute(commit_trade, (vid,))
+        c.execute("INSERT INTO irs_terms(trade_version_id) VALUES (%s)", (vid,))
         c.execute(
-            """INSERT INTO irs_terms(trade_version_id,receive_float,fixed_rate,spread,index_id,tenor,
-                     fixed_schedule,float_schedule) VALUES (%s,true,0.0365,0,'SYN-ON','ON','{}','{}')""",
+            """UPDATE irs_terms SET receive_float=true,spread=0,index_id='SYN-ON',tenor='ON',
+                          fixed_schedule='{}',float_schedule='{}' WHERE trade_version_id=%s""",
             (vid,),
         )
         for leg, amount in [("FIXED", -400), ("FLOAT", None)]:
@@ -252,10 +348,96 @@ def test_irs_commit_and_trial_observation(flow, baseline, seed_stage):
                 """INSERT INTO irs_observation VALUES (%s,'FLOAT',1,%s,'SYN-ON',%s,%s,%s,%s,%s)""",
                 (vid, no, start, end, start, end, end + " 10:00+09"),
             )
+    return rid, vid, tid
+
+
+def test_irs_published_schedule(irs_draft):
+    _, vid, _ = irs_draft
+    commit_trade = "UPDATE trade_version SET version_state='COMMITTED', committed_at=now() WHERE trade_version_id=%s"
+    with db.session() as c:
+        with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+            c.execute(
+                """INSERT INTO trade_version(product,version_state,committed_at,ref_id,effective_from,
+                       notional,trade_date,book_key,cf_ccy,collateral_ccy)
+                       SELECT product,'SUPERSEDED',now(),ref_id,effective_from,notional,trade_date,
+                       book_key,cf_ccy,collateral_ccy FROM trade_version WHERE trade_version_id=%s""",
+                (vid,),
+            )
+        # Both states visible to historical pricing require complete terms.
+        for state in ("COMMITTED", "SUPERSEDED"):
+            with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+                c.execute(
+                    "UPDATE trade_version SET version_state=%s, committed_at=now() WHERE trade_version_id=%s",
+                    (state, vid),
+                )
+        c.execute(
+            "UPDATE irs_terms SET fixed_rate=0.0365 WHERE trade_version_id=%s", (vid,)
+        )
+        for edits in [
+            "observation_date='2020-01-01',next_business_date='2020-01-02',applied_from='2020-01-01',applied_to='2020-01-02'",
+            "observation_date='2025-04-18'",
+            "applied_from='2025-04-20',observation_date='2025-04-20'",
+        ]:
+            with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+                c.execute(
+                    "UPDATE irs_observation SET "
+                    + edits
+                    + " WHERE trade_version_id=%s AND observation_no=2",
+                    (vid,),
+                )
+                c.execute(commit_trade, (vid,))
+        for start, end in [
+            ("2025-04-21", "2025-04-24"),
+            ("2025-04-10", "2025-04-15"),
+            ("2025-04-23", "2025-04-24"),
+        ]:
+            with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
+                c.execute(
+                    "INSERT INTO irs_period VALUES (%s,'FIXED',2,%s,%s,%s)",
+                    (vid, start, end, end),
+                )
+                c.execute(
+                    "INSERT INTO payment VALUES (%s,'FIXED',2,%s,%s,'JPY',-100,'FIXED',2)",
+                    (vid, end, end),
+                )
+                c.execute(commit_trade, (vid,))
+        # A split fixed schedule is valid alongside the single floating coupon.
+        c.execute(
+            "UPDATE irs_period SET end_date='2025-04-21',payment_date='2025-04-22' WHERE trade_version_id=%s AND leg='FIXED'",
+            (vid,),
+        )
+        c.execute(
+            "UPDATE payment SET unadjusted_date='2025-04-21',payment_date='2025-04-22',amount=-300 WHERE trade_version_id=%s AND leg='FIXED'",
+            (vid,),
+        )
+        c.execute(
+            "INSERT INTO irs_period VALUES (%s,'FIXED',2,'2025-04-21','2025-04-22','2025-04-23')",
+            (vid,),
+        )
+        c.execute(
+            "INSERT INTO payment VALUES (%s,'FIXED',2,'2025-04-22','2025-04-23','JPY',-100,'FIXED',2)",
+            (vid,),
+        )
         c.execute(commit_trade, (vid,))
+        c.execute(
+            "UPDATE trade_version SET version_state='SUPERSEDED' WHERE trade_version_id=%s",
+            (vid,),
+        )
         with pytest.raises(psycopg.errors.CheckViolation), c.transaction():
             c.execute("UPDATE payment SET amount=0 WHERE trade_version_id=%s", (vid,))
 
+
+def test_irs_commit_and_trial_observation(flow, baseline, irs_draft):
+    rid, vid, tid = irs_draft
+    _, _, market = baseline
+    with db.session() as c:
+        c.execute(
+            "UPDATE irs_terms SET fixed_rate=0.0365 WHERE trade_version_id=%s", (vid,)
+        )
+        c.execute(
+            "UPDATE trade_version SET version_state='COMMITTED', committed_at=now() WHERE trade_version_id=%s",
+            (vid,),
+        )
         key = db.one(
             c,
             """INSERT INTO fixing_key(index_id,tenor,observation_date)
@@ -265,7 +447,7 @@ def test_irs_commit_and_trial_observation(flow, baseline, seed_stage):
             c,
             """INSERT INTO fixing_version(fixing_key_id,version_no,ref_id,source_kind,source,
             raw_value,raw_unit,normalized_value,published_at,recorded_at)
-            VALUES (%s,1,%s,'MANUAL','SYN','3.65','%%',0.0365,'2025-04-21 10:00+09','2025-04-21 10:05+09')
+            VALUES (%s,1,%s,'MANUAL','SYN','3.65','%%',0.0365000,'2025-04-21 10:00+09','2025-04-21 10:05+09')
             RETURNING fixing_version_id""",
             (key, rid),
         )["fixing_version_id"]

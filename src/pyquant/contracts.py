@@ -35,6 +35,8 @@ class Issue(BaseModel):
     code: str
     message: str
     field: str | None = None
+    index_id: str | None = None
+    tenor: str | None = None
 
 
 class Conflict(BaseModel):

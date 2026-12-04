@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from math import exp, expm1, fsum, log1p
+from math import exp, expm1, fsum, isfinite, log1p
 from zoneinfo import ZoneInfo
 
 from .valuation import Problem, adjust, checked, following
@@ -109,10 +109,21 @@ def log_factor(rate, days):
     return log1p(accrued)
 
 
+def classified_observations(period, calendar, index, cutoff, snapshot):
+    return [
+        (obs, require_observation(obs, snapshot, cutoff))
+        for obs in overnight_observations(period.start, period.end, calendar, index)
+    ]
+
+
 def floating_coupon(period, calendar, index, cutoff, snapshot, forecast_df):
+    classified = classified_observations(period, calendar, index, cutoff, snapshot)
+    return compound_coupon(classified, snapshot, forecast_df)
+
+
+def compound_coupon(classified, snapshot, forecast_df):
     logs, observations = [], []
-    for obs in overnight_observations(period.start, period.end, calendar, index):
-        status = require_observation(obs, snapshot, cutoff)
+    for obs, status in classified:
         fixing_id = curve_id = None
         if status == "ACTUAL":
             version = snapshot[obs.key]
@@ -121,7 +132,9 @@ def floating_coupon(period, calendar, index, cutoff, snapshot, forecast_df):
         else:
             if forecast_df is None:
                 raise Problem(
-                    "MISSING_CURVE", f"{obs.index_id}/ON の予測曲線がありません"
+                    "MISSING_CURVE",
+                    f"{obs.index_id}/ON の予測曲線がありません",
+                    issue_details={"index_id": obs.index_id, "tenor": "ON"},
                 )
             q0, curve_id = forecast_df(obs.observation_date)
             q1, end_curve_id = forecast_df(obs.next_business_date)
@@ -172,33 +185,45 @@ def price_overnight_irs(
     """Amounts are in the contract currency. Both signed legs remain visible after netting."""
     n = checked(float(notional), True)
     float_sign = 1 if receive_float else -1
+    # Resolve every remaining fixing before consulting either curve. Preserve
+    # contract period numbers even when earlier coupons have already settled.
+    remaining = [
+        (leg, number, period)
+        for leg, periods in (("FIXED", fixed_periods), ("FLOAT", float_periods))
+        for number, period in enumerate(periods, 1)
+        if period.payment_date > valuation_date
+    ]
+    classified = {
+        number: classified_observations(period, calendar, index, cutoff, snapshot)
+        for leg, number, period in remaining
+        if leg == "FLOAT"
+    }
+    if remaining and discount_df is None:
+        raise Problem("MISSING_CURVE", "支払日の割引曲線がありません")
     cashflows = []
-    for leg, periods in (("FIXED", fixed_periods), ("FLOAT", float_periods)):
-        for number, period in enumerate(periods, 1):
-            if period.payment_date <= valuation_date:
-                continue
-            alpha = (period.end - period.start).days / 365
-            observations = []
-            if leg == "FLOAT":
-                compound, observations = floating_coupon(
-                    period, calendar, index, cutoff, snapshot, forecast_df
-                )
-                amount = float_sign * n * (compound + float(spread) * alpha)
-            else:
-                amount = -float_sign * n * float(fixed_rate) * alpha
-            df, artifact = discount_df(period.payment_date)
-            cashflows.append(
-                {
-                    "leg": leg,
-                    "period_no": number,
-                    "payment_date": period.payment_date,
-                    "amount": checked(amount),
-                    "observations": observations,
-                    "discount_factor": checked(df, True),
-                    "discount_artifact_id": artifact,
-                    "discounted_amount": checked(amount * df),
-                }
+    for leg, number, period in remaining:
+        alpha = (period.end - period.start).days / 365
+        observations = []
+        if leg == "FLOAT":
+            compound, observations = compound_coupon(
+                classified[number], snapshot, forecast_df
             )
+            amount = float_sign * n * (compound + float(spread) * alpha)
+        else:
+            amount = -float_sign * n * float(fixed_rate) * alpha
+        df, artifact = discount_df(period.payment_date)
+        cashflows.append(
+            {
+                "leg": leg,
+                "period_no": number,
+                "payment_date": period.payment_date,
+                "amount": checked(amount),
+                "observations": observations,
+                "discount_factor": checked(df, True),
+                "discount_artifact_id": artifact,
+                "discounted_amount": checked(amount * df),
+            }
+        )
     return {
         "cashflows": cashflows,
         "pv": checked(fsum(row["discounted_amount"] for row in cashflows)),
@@ -233,9 +258,12 @@ def calibrate_started_ois(
     if not forecast_days:
         raise Problem("INVALID_OIS", "未知ノードを決める予測区間がありません")
     # Every forecast factor spans whole index days between the adjusted endpoints.
-    fixed_log = log_factor(float(fixed_rate), (end - start).days)
+    accrued = float(fixed_rate) * ((end - start).days / 365)
+    if not isfinite(accrued) or accrued <= -1:
+        raise Problem("INVALID_OIS", "OISの固定金利が定義域外です")
+    fixed_log = log1p(accrued)
     log_df = (fsum(known_logs) - fixed_log) * (end - origin).days / forecast_days
     try:
         return checked(exp(log_df), True)
-    except OverflowError as exc:
+    except (OverflowError, Problem) as exc:
         raise Problem("CURVE_DOMAIN", "OISの終端係数が数値の範囲外です") from exc

@@ -166,3 +166,65 @@ def test_started_ois_uses_build_snapshot():
     with pytest.raises(Problem) as past:
         calibrate({}, cutoff=NOON - timedelta(hours=3))
     assert past.value.body["code"] == "CURVE_OUT_OF_RANGE"
+
+
+def test_missing_fixing_precedes_curve_lookup_across_periods():
+    def outside_curve(_):
+        raise Problem("CURVE_OUT_OF_RANGE", "割引曲線の区間外")
+
+    with pytest.raises(Problem) as missing:
+        irs({}, discount_df=outside_curve)
+    assert missing.value.body["code"] == "MISSING_FIXING"
+    with pytest.raises(Problem) as missing:
+        irs(
+            {},
+            float_periods=[
+                CouponPeriod(MONDAY, TUESDAY, WEDNESDAY),
+                CouponPeriod(FRIDAY, MONDAY, WEDNESDAY),
+            ],
+            forecast_df=None,
+        )
+    assert missing.value.body["code"] == "MISSING_FIXING"
+    with pytest.raises(Problem) as missing:
+        irs(snapshot("0.0365"), forecast_df=None)
+    (issue,) = missing.value.body["issues"]
+    assert (issue["code"], issue["index_id"], issue["tenor"]) == (
+        "MISSING_CURVE",
+        "SYN-ON",
+        "ON",
+    )
+    with pytest.raises(Problem) as missing:
+        irs(snapshot("0.0365"), discount_df=None)
+    assert missing.value.body["code"] == "MISSING_CURVE"
+
+
+def test_started_ois_price_and_df_domain_errors():
+    with pytest.raises(Problem) as invalid:
+        calibrate_started_ois(
+            MONDAY,
+            FRIDAY,
+            TUESDAY,
+            -365 / 4,
+            CALENDAR,
+            OVERNIGHT_INDEX,
+            NOON,
+            snapshot("0.0365"),
+        )
+    assert invalid.value.body["code"] == "INVALID_OIS"
+    thursday = FRIDAY - timedelta(days=1)
+    fixings = snapshot("0.0365")
+    fixings[("SYN-ON", "ON", thursday)] = fixings[("SYN-ON", "ON", FRIDAY)]
+    for fixed_rate, actual in [(1e300, "0.0365"), (0.03, "1e300")]:
+        fixings[("SYN-ON", "ON", FRIDAY)] = snapshot(actual)[("SYN-ON", "ON", FRIDAY)]
+        with pytest.raises(Problem) as domain:
+            calibrate_started_ois(
+                FRIDAY + timedelta(days=1),
+                thursday,
+                TUESDAY,
+                fixed_rate,
+                CALENDAR,
+                OVERNIGHT_INDEX,
+                NOON,
+                fixings,
+            )
+        assert domain.value.body["code"] == "CURVE_DOMAIN"

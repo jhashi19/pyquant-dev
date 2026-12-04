@@ -579,6 +579,7 @@ def runs(
             r["count_unit"] = {
                 "EVALUATION": "TRADE",
                 "IMPORT": "ROW",
+                "FIXING_IMPORT": "ROW",
                 "BUILD": "COMPONENT",
             }[r["kind"]]
             r["counts"] = {

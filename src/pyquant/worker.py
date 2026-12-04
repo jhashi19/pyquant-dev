@@ -123,7 +123,9 @@ def recover():
                 finish(c, r, "FAILED", "BUILD_LEASE_EXPIRED")
             else:
                 why = (
-                    "IMPORT_LEASE_EXPIRED" if r["kind"] == "IMPORT" else "LEASE_EXPIRED"
+                    "IMPORT_LEASE_EXPIRED"
+                    if r["kind"] in ("IMPORT", "FIXING_IMPORT")
+                    else "LEASE_EXPIRED"
                 )
                 finish(c, r, "FAILED" if r["attempt_no"] >= 3 else "QUEUED", why)
 

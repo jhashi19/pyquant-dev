@@ -17,10 +17,12 @@ from psycopg_pool import ConnectionPool
 
 
 class Problem(Exception):
-    def __init__(self, code, message, status=422, field=None, **extra):
+    def __init__(
+        self, code, message, status=422, field=None, issue_details=None, **extra
+    ):
         super().__init__(message)
         self.status = status
-        issue = {"code": code, "message": message}
+        issue = {"code": code, "message": message, **(issue_details or {})}
         if field:
             issue["field"] = field
         self.body = {

@@ -1073,6 +1073,10 @@ export interface components {
             message: string;
             /** Field */
             field?: string | null;
+            /** Index Id */
+            index_id?: string | null;
+            /** Tenor */
+            tenor?: string | null;
         };
         /** JobDetail */
         JobDetail: {
