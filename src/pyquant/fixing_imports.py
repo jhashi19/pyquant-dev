@@ -12,7 +12,12 @@ from fastapi import APIRouter, File, Form, Request, UploadFile
 
 from .contracts import ErrorDetail
 from .db import Problem, audit, encoded, now, one, query_page, rows, session, write
-from .fixing_contracts import CandidatePage, FixingImport, ImportReceipt
+from .fixing_contracts import (
+    CandidatePage,
+    FixingFilterText,
+    FixingImport,
+    ImportReceipt,
+)
 from .quotes import csv_records
 from .reference import get_ref
 from .valuation import business
@@ -47,6 +52,17 @@ def fixing_reference(c, ref_id):
     return ref
 
 
+def checked_publication_day(published, observation, convention):
+    day = published.astimezone(ZoneInfo(convention["timezone"])).date()
+    if observation is not None and day < observation:
+        raise Problem(
+            "PUBLICATION_BEFORE_OBSERVATION",
+            "公表日時は指数の現地日で観測日以降を指定してください",
+            field="published_at",
+        )
+    return day
+
+
 def validate_values(raw, ref):
     issues = []
 
@@ -76,10 +92,17 @@ def validate_values(raw, ref):
 
     observation = published = normalized = None
     try:
-        observation = date.fromisoformat(raw.get("observation_date", ""))
+        raw_date = raw.get("observation_date", "")
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", raw_date):
+            raise ValueError
+        observation = date.fromisoformat(raw_date)
         check_day("observation_date", observation)
     except ValueError:
-        issue("observation_date", "INVALID_DATE", "観測日を指定してください")
+        issue(
+            "observation_date",
+            "INVALID_DATE",
+            "観測日をYYYY-MM-DD形式で指定してください",
+        )
     try:
         published = datetime.fromisoformat(raw.get("published_at", ""))
         if published.utcoffset() is None:
@@ -87,8 +110,10 @@ def validate_values(raw, ref):
         if convention:
             check_day(
                 "published_at",
-                published.astimezone(ZoneInfo(convention["timezone"])).date(),
+                checked_publication_day(published, observation, convention),
             )
+    except Problem as exc:
+        issue("published_at", exc.body["code"], str(exc))
     except (ValueError, OverflowError):
         published = None
         issue("published_at", "INVALID_TIMESTAMP", "公表日時にはオフセットが必要です")
@@ -177,6 +202,10 @@ def create_import(
     original = file.file.read()
 
     def create(c):
+        if "\x00" in file.filename:
+            raise Problem(
+                "INVALID_FIELD", "ファイル名にNUL文字が含まれています", field="filename"
+            )
         if not original:
             raise Problem("EMPTY_FILE", "ファイルが空です")
         fixing_reference(c, ref_id)
@@ -256,8 +285,8 @@ def get_import(import_id: UUID):
     response_model=CandidatePage,
 )
 def list_candidates(
-    index_id: str | None = None,
-    tenor: str | None = None,
+    index_id: FixingFilterText | None = None,
+    tenor: FixingFilterText | None = None,
     observation_date_from: date | None = None,
     observation_date_to: date | None = None,
     import_id: UUID | None = None,

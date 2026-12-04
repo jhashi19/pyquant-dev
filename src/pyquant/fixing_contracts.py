@@ -1,11 +1,12 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .contracts import Action, Event, RequiredReason
 
+FixingFilterText = Annotated[str, Field(pattern=r"^[^\x00]*$")]
 FixingState = Literal["DRAFT", "CONFIRMED", "SUPERSEDED", "DISCARDED"]
 
 

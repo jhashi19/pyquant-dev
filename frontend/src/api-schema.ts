@@ -1531,6 +1531,10 @@ export interface components {
             message: string;
             /** Field */
             field?: string | null;
+            /** Raw Value */
+            raw_value?: string | null;
+            /** Severity */
+            severity?: ("WARNING" | "ERROR") | null;
             /** Index Id */
             index_id?: string | null;
             /** Tenor */

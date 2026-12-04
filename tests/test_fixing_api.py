@@ -61,6 +61,152 @@ def confirm(client, draft, previous=None, key=None, **changes):
     )
 
 
+def test_nul_in_import_filename_or_search(client, r2):
+    op = str(uuid4())
+    # Send the filename bytes as supplied, bypassing httpx's form escaping.
+    form = client.build_request(
+        "POST",
+        API + "/fixing-imports",
+        data={"ref_id": r2},
+        files={"file": ("bad-name.csv", CSV)},
+    )
+    body = form.read().replace(b"bad-name.csv", b"bad\x00name.csv")
+    headers = {"Content-Type": form.headers["Content-Type"], "X-Operation-Id": op}
+    response = client.post(API + "/fixing-imports", content=body, headers=headers)
+    assert ok(response, 422)["issues"][0]["field"] == "filename"
+    with db.session() as c:
+        assert db.one(c, "SELECT count(*) n FROM run")["n"] == 0
+        assert (
+            db.one(
+                c,
+                "SELECT count(*) n FROM operation_receipt WHERE operation_id=%s",
+                (op,),
+            )["n"]
+            == 0
+        )
+    ok(upload(client, r2, key=op), 202)
+    assert (
+        client.post(API + "/fixing-imports", content=body, headers=headers).status_code
+        == 409
+    )
+    for path in ("/fixings", "/fixing-candidates"):
+        for field in ("index_id", "tenor"):
+            err = ok(client.get(API + path, params={field: "SYN\x00ON"}), 422)
+            assert err["issues"][0]["field"] == field
+
+
+def test_missing_row_diagnostic(flow, r2):
+    f = flow
+    batch = ok(upload(f.client, r2, CSV.replace(b"3.65", b"bad")), 202)["import_id"]
+    task = f.tick("FIXING_IMPORT", complete=False)
+    with db.session() as c:
+        c.execute(
+            """INSERT INTO fixing_import_row(import_id,row_no,raw_line)
+                     VALUES (%s,2,%s)""",
+            (batch, FRIDAY.replace("3.65", "bad")),
+        )
+        worker.finish_import(c, worker.guarded(c, task), 1, 0)
+    error = f.post(
+        VERSIONS, {"import_id": batch, "row_no": 2, "previous_version_id": None}, 422
+    )
+    assert error["issues"] == [
+        {"code": "INVALID_FIXING_ROW", "field": "row_no", "message": error["message"]}
+    ]
+
+
+def test_mixed_duplicate_and_error_contract(flow, r2):
+    f = flow
+    bad = FRIDAY.replace(",%,", ",xyz,")
+    batch = ok(upload(f.client, r2, CSV + bad.encode() + b"\n"), 202)["import_id"]
+    f.tick("FIXING_IMPORT")
+    detail = f.get("/fixing-imports/" + batch)
+    good, invalid = detail["rows"]
+    assert good["selectable"] and not invalid["selectable"]
+    for row in (good, invalid):
+        assert any(
+            i["code"] == "DUPLICATE_KEY" and i["severity"] == "WARNING"
+            for i in row["issues"]
+        )
+    assert detail["related_candidates"][0]["candidates"] == [
+        {"import_id": batch, "row_no": 2}
+    ]
+    err = f.post(
+        VERSIONS, {"import_id": batch, "row_no": 3, "previous_version_id": None}, 422
+    )
+    assert err["issues"] == invalid["issues"]
+    manual_error = f.post(VERSIONS, manual(r2, unit="xyz"), 422)
+    (issue,) = manual_error["issues"]
+    assert (issue["severity"], issue["raw_value"]) == ("ERROR", "xyz")
+    schema = f.client.get("/openapi.json").json()["components"]["schemas"]["Issue"]
+    assert {"severity", "raw_value"} <= schema["properties"].keys()
+    assert not {"severity", "raw_value"}.intersection(schema["required"])
+
+
+def test_observation_and_publication_dates(flow, r2):
+    f = flow
+    cases = [
+        ("observation_date", "20250418", "INVALID_DATE"),
+        ("observation_date", "2025-W16-5", "INVALID_DATE"),
+        ("published_at", "2025-04-18T00:30:00+10:00", "PUBLICATION_BEFORE_OBSERVATION"),
+    ]
+    original = {"observation_date": "2025-04-18", "published_at": at("10:00:00")}
+    midnight = "2025-04-17T15:00:00Z"  # Midnight on the observation date in Tokyo.
+    records = [HEADER, FRIDAY.replace(original["published_at"], midnight)]
+    for field, raw, code in cases:
+        records.append(FRIDAY.replace(original[field], raw))
+        error = f.post(VERSIONS, manual(r2, **{field: raw}), 422)
+        assert (error["issues"][0]["field"], error["issues"][0]["code"]) == (
+            field,
+            code,
+        )
+    batch = ok(upload(f.client, r2, "\n".join(records).encode()), 202)["import_id"]
+    f.tick("FIXING_IMPORT")
+    good, *invalid = f.get("/fixing-imports/" + batch)["rows"]
+    assert good["selectable"] and good["normalized_value"] == "0.0365"
+    for row, (field, raw, code) in zip(invalid, cases, strict=True):
+        assert row["normalized_value"] is None
+        assert any(
+            (i["field"], i["raw_value"], i["code"]) == (field, raw, code)
+            for i in row["issues"]
+        )
+    f.clock.write_text(midnight)
+    draft = f.post(VERSIONS, manual(r2, published_at=midnight), 201)
+    ok(confirm(f.client, draft))
+
+
+def test_existing_draft_with_early_publication(flow, r2):
+    f = flow
+    f.clock.write_text(at("10:00"))
+    # The previous API accepted a Thursday publication for Friday's observation.
+    with db.session() as c:
+        draft = db.one(
+            c,
+            """WITH k AS (
+                INSERT INTO fixing_key(index_id,tenor,observation_date)
+                VALUES ('SYN-ON','ON','2025-04-18') RETURNING fixing_key_id)
+            INSERT INTO fixing_version(fixing_key_id,version_no,ref_id,source_kind,source,
+                   raw_value,raw_unit,normalized_value,published_at,recorded_at)
+            SELECT fixing_key_id,1,%s,'MANUAL','SYNTHETIC','365','bp',0.0365,
+                   '2025-04-17 10:00+09','2025-04-18 10:00+09' FROM k
+            RETURNING fixing_version_id,draft_token""",
+            (r2,),
+        )
+    path = f"{VERSIONS}/{draft['fixing_version_id']}"
+    actions = {a["name"]: a for a in f.get(path)["actions"]}
+    assert not actions["confirmFixing"]["enabled"]
+    assert actions["confirmFixing"]["reason_code"] == "PUBLICATION_BEFORE_OBSERVATION"
+    assert actions["discardFixing"]["enabled"]
+    token = str(draft["draft_token"])
+    err = f.post(
+        path + "/confirm",
+        {"draft_token": token, "expected_current_version_id": None},
+        422,
+    )
+    assert err["code"] == "PUBLICATION_BEFORE_OBSERVATION"
+    assert f.get(path)["draft_token"] == token
+    f.post(path + "/discard", {"draft_token": token, "reason": "公表日時の修正"})
+
+
 def test_import_diagnostics_and_candidates(flow, r2):
     f, client = flow, flow.client
     f.clock.write_text(at("10:05"))

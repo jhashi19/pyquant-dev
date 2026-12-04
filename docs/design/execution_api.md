@@ -218,7 +218,8 @@ components:
               field: {type: string}
               row_no: {type: integer}
               import_id: {type: string, format: uuid}
-              raw_value: {type: string}
+              raw_value: {type: [string, "null"]}
+              severity: {type: [string, "null"], enum: [WARNING, ERROR, null]}
               fixing_requirement: {$ref: "#/components/schemas/FixingRequirement"}
               trade_version_id: {type: string, format: uuid}
               cf_ccy: {type: string}
@@ -357,11 +358,11 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 
 ## Fixing管理と商品別取引のAPI
 
-以下はいずれも `/api/v1` 配下。確定レートの候補を取り込む操作と、公表済みの値を評価に使用可能にする「確定」を分ける。更新は既存の `X-Operation-Id` 受付を使い、同じ要求の再送は元の応答、同じIDで内容が違えば409。日時はオフセット付き、入力レートは十進文字列。参照版の指数・テナー・対象日・単位・公表用カレンダーを検証する。
+以下はいずれも `/api/v1` 配下。確定レートの候補を取り込む操作と、公表済みの値を評価に使用可能にする「確定」を分ける。更新は既存の `X-Operation-Id` 受付を使い、同じ要求の再送は元の応答、同じIDで内容が違えば409。日時はオフセット付き、入力レートは十進文字列。参照版の指数・テナー・対象日・単位・公表用カレンダーを検証する。CSV・手入力の観測日は `YYYY-MM-DD`。実公表日時は指数のタイムゾーンで観測日当日以降を受け付ける。観測日以降の早着は、予定公表時刻を待たず実公表時刻から確定できる。既存の下書きも確定時に同じ日付関係を照合する。
 
 | 操作 | 要求 | 成功・エラー・永続化 |
 |---|---|---|
-| `createFixingImport` POST `/fixing-imports`、`getFixingImport` GET `/fixing-imports/{id}` | multipartの `file,ref_id`。UTF-8 CSVのヘッダーは `index_id,tenor,observation_date,value,unit,published_at,source`。ONを明示。`%` は100、`bp` は10000で割り、`decimal` はそのまま | 原本保存後202・取込ID。詳細200は状態、件数、原行番号・原値と正規化値、列別の問題、同一キーの候補／現行版ID。未知指数・非営業日・時差なし・非有限・未知単位は行エラーで選択不可。同一ファイルの同一キーは関係する全行に重複を示し、利用者が1行を選ぶ。ファイル間の重複も現行版を自動変更しない |
+| `createFixingImport` POST `/fixing-imports`、`getFixingImport` GET `/fixing-imports/{id}` | multipartの `file,ref_id`。UTF-8 CSVのヘッダーは `index_id,tenor,observation_date,value,unit,published_at,source`。ONを明示。`%` は100、`bp` は10000で割り、`decimal` はそのまま | 原本保存後202・取込ID。詳細200は状態、件数、原行番号・原値と正規化値、列別の問題、同一キーの候補／現行版ID。未知指数・非営業日・時差なし・非有限・未知単位は行エラーで選択不可。同一ファイルの同一キーは行エラーを含む全原行に `DUPLICATE_KEY` 警告を付ける。`related_candidates` は取込をまたいで同じキーの正常行を返す。各行の選択可否は `selectable` で示す。ファイル間の重複も現行版を自動変更しない |
 | `listFixingCandidates` GET `/fixing-candidates` | 指数・テナー・対象日範囲・取込ID・下書き作成済み／未選択で絞る | 共通ページの各行は `import_id,row_no`、正規化値、同一キーの現行版、原行を占有する版へのリンクを返す。破棄済みだけの原行は再び選択可能で、破棄版も履歴から参照できる。取込をまたいで選択可能な原行を検索できる |
 | `listFixings` GET `/fixings`、`getFixingVersion` GET `/fixing-versions/{id}` | 指数・テナー・対象日範囲・版状態、任意の `as_of`。時点検索はキー別の当時の確定版。下書きと確定履歴は現在の状態でも検索できる | 共通ページ。詳細は業務キー、前版・版履歴、入力元 `source_kind`（CSV／MANUAL）、CSVなら `import_id,row_no`、手入力なら両方null、実公表・記録・確定日時、理由、対象版を使った集合への参照を返す。該当なしは一覧0件 |
 | `createFixingDraft` POST `/fixing-versions` | CSVでは `{import_id,row_no,previous_version_id}`、手入力では `{ref_id,index_id,tenor,observation_date,value,unit,published_at,source,previous_version_id}`。初版は前版null。訂正は現行版IDと必須の `reason` を加える | 201 `{fixing_version_id,version_no,state:DRAFT,draft_token}`。候補行か手入力の一方だけを受け付ける。訂正で業務キーが変わる要求は422。古い前版又は同じ原行にDRAFT／CONFIRMED／SUPERSEDEDがある場合は409と競合対象の版ID。破棄後の作り直しには新しい操作IDと現在の前版を使う |

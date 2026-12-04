@@ -25,12 +25,19 @@ from .fixing_contracts import (
     Discard,
     DraftReceipt,
     FixingDetail,
+    FixingFilterText,
     FixingPage,
     FixingState,
     ManualDraft,
     TransitionReceipt,
 )
-from .fixing_imports import KEY, WRITE_HEADER, fixing_reference, validate_values
+from .fixing_imports import (
+    KEY,
+    WRITE_HEADER,
+    checked_publication_day,
+    fixing_reference,
+    validate_values,
+)
 
 router = APIRouter(
     responses={code: {"model": ErrorDetail} for code in (400, 404, 409, 422)}
@@ -195,7 +202,30 @@ def locked_draft(c, version_id, token):
             draft["state"],
             "下書きの状態・トークンを確認してください",
         )
-    return parent, draft
+    return {**parent, **draft}
+
+
+def validate_confirmation(c, draft, expected, stamp):
+    previous = draft["previous_version_id"]
+    if previous != expected or previous != draft["current_version_id"]:
+        conflict(
+            draft,
+            draft["current_version_id"],
+            draft["state"],
+            "前版が現行版と一致しません",
+        )
+    if draft["published_at"] > stamp:
+        raise Problem(
+            "FUTURE_PUBLICATION", "公表日時より前に確定できません", field="published_at"
+        )
+    # Stored candidates and drafts may have been accepted before the date check was introduced.
+    ref = fixing_reference(c, draft["ref_id"])
+    convention = ref["index_conventions"].get(draft["index_id"])
+    if convention is None:
+        raise Problem("UNKNOWN_INDEX", "参照版に指数規約がありません", field="index_id")
+    checked_publication_day(
+        draft["published_at"], draft["observation_date"], convention
+    )
 
 
 @router.post(
@@ -206,25 +236,10 @@ def locked_draft(c, version_id, token):
 )
 def confirm(request: Request, version_id: UUID, body: Confirmation):
     def save(c):
-        parent, draft = locked_draft(c, version_id, body.draft_token)
-        previous = draft["previous_version_id"]
-        if (
-            previous != body.expected_current_version_id
-            or previous != parent["current_version_id"]
-        ):
-            conflict(
-                parent,
-                parent["current_version_id"],
-                draft["state"],
-                "前版が現行版と一致しません",
-            )
+        draft = locked_draft(c, version_id, body.draft_token)
         stamp = now()
-        if draft["published_at"] > stamp:
-            raise Problem(
-                "FUTURE_PUBLICATION",
-                "公表日時より前に確定できません",
-                field="published_at",
-            )
+        validate_confirmation(c, draft, body.expected_current_version_id, stamp)
+        previous = draft["previous_version_id"]
         # The Step 1a trigger also moves the parent pointer and supersedes its predecessor.
         c.execute(
             """UPDATE fixing_version SET state='CONFIRMED',confirmed_at=%s,draft_token=NULL
@@ -276,8 +291,8 @@ VERSION_FIELDS = """k.index_id,k.tenor,k.observation_date,v.fixing_version_id,v.
 
 @router.get("/fixings", operation_id="listFixings", response_model=FixingPage)
 def list_fixings(
-    index_id: str | None = None,
-    tenor: str | None = None,
+    index_id: FixingFilterText | None = None,
+    tenor: FixingFilterText | None = None,
     observation_date_from: date | None = None,
     observation_date_to: date | None = None,
     state: FixingState | None = None,
@@ -341,18 +356,14 @@ def get_version(version_id: UUID):
         ]
         version["history"] = history(c, version_id)
         draft = version["state"] == "DRAFT"
-        current = version["previous_version_id"] == version["current_version_id"]
-        published = version["published_at"] <= now()
+        confirm_action = action("confirmFixing", draft)
+        if draft:
+            try:
+                validate_confirmation(c, version, version["previous_version_id"], now())
+            except Problem as exc:
+                confirm_action = action("confirmFixing", False, exc.body["code"])
         version["actions"] = [
-            action(
-                "confirmFixing",
-                draft and current and published,
-                "INVALID_STATE"
-                if not draft
-                else "FIXING_CONFLICT"
-                if not current
-                else "FUTURE_PUBLICATION",
-            ),
+            confirm_action,
             action("discardFixing", draft),
         ]
         return encoded(version)

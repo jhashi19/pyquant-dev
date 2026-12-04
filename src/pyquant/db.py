@@ -18,7 +18,15 @@ from psycopg_pool import ConnectionPool
 
 class Problem(Exception):
     def __init__(
-        self, code, message, status=422, field=None, issue_details=None, **extra
+        self,
+        code,
+        message,
+        status=422,
+        field=None,
+        issue_details=None,
+        *,
+        issues=None,
+        **extra,
     ):
         super().__init__(message)
         self.status = status
@@ -27,7 +35,7 @@ class Problem(Exception):
             issue["field"] = field
         self.body = {
             **issue,
-            "issues": [issue],
+            "issues": issues or [issue],
             "job_id": None,
             "status": None,
             **extra,
