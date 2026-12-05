@@ -407,6 +407,35 @@ IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す
 
 例えば合成IRSの変動脚は `{"direction":"RECEIVE","index_id":"SYN-ON","tenor":"ON","spread":"0","schedule":{"start":"2025-04-18","end":"2025-04-22","frequency":"TERM","rule_key":"SYN-365-P1"}}`。固定脚は同一日程、PAY、rate="0.0365"。両脚の契約プレビューで04-23の支払を確認し、変動側のamountはnullと算式、評価後の `getPvResults` には額500.06と使用した2観測を返す。[検算・操作手順](acceptance.md#fixingと線形商品の受入例)
 
+### 前決めIRSの登録と評価
+
+実装単位2では上記のIRSにSYN-TERM／3Mを追加する。受入用の参照セットは `JPY_TERM`、ブックは `SYN-BOOK-1`。時点を指定する `listRefSets` に任意の `set_key` を加え、省略時は従来どおりSTANDARDを検索する。時点なしの一覧はキー指定時だけ絞る。PVの `ref_id` を明示したときはそのIDで参照版を引き、公開時刻・有効期間を `ref_as_of` で検査する。省略時は従来のSTANDARDの時点選択を使う。3Mでは取引・市場のBUILD・PRICING・EXECUTIONの各参照版の一致と、価格モデル `TERM_IRS` を不足プレビュー・条件確認の両方で検査する。
+
+次は `createTrade` の短い末尾スタブの要求例。例示のUUIDは公開したJPY_TERMの実IDに置き換える。通常の単一期は両脚の `end` を04-02、`frequency` を `TERM` とし、`roll_day, stub, stub_rate_rule` を省略する。
+
+```json
+{
+  "product": "IRS", "ref_id": "00000000-0000-4000-8000-000000000002",
+  "book_key": "SYN-BOOK-1", "cf_ccy": "JPY", "collateral_ccy": "JPY",
+  "trade_date": "2024-12-27", "effective_from": "2024-12-27T00:00:00+09:00", "notional": "1000000",
+  "terms": {
+    "fixed_leg": {"direction": "PAY", "rate": "0.03",
+      "schedule": {"start": "2025-01-02", "end": "2025-05-02", "frequency": "3M", "roll_day": 2, "stub": "SHORT_FINAL", "rule_key": "SYN-360-P0"}},
+    "float_leg": {"direction": "RECEIVE", "index_id": "SYN-TERM", "tenor": "3M", "spread": "0", "stub_rate_rule": "REGULAR_TENOR",
+      "schedule": {"start": "2025-01-02", "end": "2025-05-02", "frequency": "3M", "roll_day": 2, "stub": "SHORT_FINAL", "rule_key": "SYN-360-P0"}}
+  }
+}
+```
+
+| 操作 | 保存・応答・失敗の契約 |
+|---|---|
+| `createTrade, updateTradeDraft, previewTrade, commitTrade, getTradeVersion` | `terms.float_leg.stub_rate_rule` の指定値は `REGULAR_TENOR`。未知値、又は端数期を含む前決め脚で省略・nullならプレビューと直接コミットは422、項目はこのパス。下書きは修正できる。3Mの各変動期の `payments[].observations[]` に `tenor, index_value_date, index_maturity_date` を返す。既存の `applied_from, applied_to, due_at` は引き続き適用期間と期限を表す。変動額はnull、固定額は符号付き。旧ON入力の省略項目を操作受付の照合内容に追加しない。 |
+| `previewFixingRequirements`（PV） | キーは（指数・テナー・観測日）。`items[].uses[]` に3Mの `index_value_date, index_maturity_date` を追加し、`from_date, to_date, days` は利息の適用区間と日数を返す。同じキーを2契約が使えば必要数1件・用途2件。決済済みCFは用途から外す。 |
+| `confirmPv, startPv` | `ACTUAL` だけなら割引のみの市場でも確認できる。対応する実績版を評価用集合に固定する。`FORECAST` ならSYN-TERM／3Mの構成を要求し、不在なら422 `MISSING_CURVE` に指数とテナーを返す。期限到来済みの不足は422 `MISSING_FIXING` に用途付きの行を返す。いずれの422でも条件・ジョブの増分0件。成功時は確認で得たcontext_idから起動する。 |
+| `getPvResults` と同一条件再実行 | 各変動CFの `observations[]` に契約のU,Vを同名で返す。`next_business_date` は観測日の翌指数営業日。`FORECAST` の `forecast_from_date, forecast_to_date` はU,Vで、当時の `forecast_artifact_id, build_attempt_id` を返す。`ACTUAL` はこの4項目がnull、`fixing_version_id` から入力元をたどれる。各CFの `discount_artifact_id, discount_factor, discounted_amount` は割引側の根拠。元ジョブから再実行するときは固定した集合・市場・取引・評価ロジック版を読む。 |
+
+3Mの観測方式と日数方式は取引が指定した公開参照版から取得する。ON観測と段階1の割引債には追加の日付を必須にしない。実装時はFastAPIから生成したOpenAPI型で上表の入力と応答を型検査する。[契約観測の保存](data_model.md#前決めirsの保存と移行)・[時点別の受入値](acceptance.md#前決めirsの実装と検算)
+
 ## マルチCSAと先物のAPI
 
 すべて既存の `/api/v1` 配下。市場取込、採用、下書き、構築・QA・ロック、取引コミット、PV確認・起動・結果取得の経路を共用する。追加項目は商品・構成の判別子で型を選ぶ。FX取引の通貨・名目はペアと基準通貨額、先物の通貨・数量は契約仕様版と枚数から解決する。単一通貨商品の名目入力は従来の契約に従う。
