@@ -147,9 +147,8 @@ def write(request, payload, status, operation):
         key = UUID(key or "")
     except ValueError:
         raise Problem("INVALID_OPERATION_ID", "X-Operation-Id にUUIDが必要です", 400)
-    contents = json.dumps(
-        [request.method, request.url.path, encoded(payload)], sort_keys=True
-    )
+    body = encoded(payload)
+    contents = json.dumps([request.method, request.url.path, body], sort_keys=True)
     digest = hashlib.sha256(contents.encode()).hexdigest()
     with session() as c:
         c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (str(key),))
@@ -162,6 +161,11 @@ def write(request, payload, status, operation):
                     "OPERATION_CONFLICT", "操作IDが別の要求に使用されています", 409
                 )
             return JSONResponse(old["response"], status_code=old["http_status"])
+        reason = body.get("reason") if isinstance(body, dict) else None
+        if isinstance(reason, str) and "\x00" in reason:
+            raise Problem(
+                "INVALID_FIELD", "理由にNUL文字は使用できません", field="reason"
+            )
         result = encoded(operation(c))
         c.execute(
             "INSERT INTO operation_receipt VALUES (%s,%s,%s,%s)",

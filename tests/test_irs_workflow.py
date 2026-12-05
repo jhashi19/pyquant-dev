@@ -438,6 +438,46 @@ def invalid_field(response, field):
     assert {issue["field"] for issue in response["issues"]} == {field}
 
 
+def retry_with_valid_reason(flow, path, action, body):
+    before = flow.get(path)
+    key = uuid4()
+    route = path + "/" + action
+    bad = body | {"reason": "ok\x00bad"}
+    invalid_field(flow.post(route, bad, 422, key=key), "reason")
+    assert flow.get(path) == before
+
+    corrected = body | {"reason": "理由を確認"}
+    saved = flow.post(route, corrected, key=key)
+    assert flow.post(route, corrected, key=key) == saved
+    assert flow.post(route, bad, 409, key=key)["code"] == "OPERATION_CONFLICT"
+    assert saved["history"][-1]["reason"] == corrected["reason"]
+    return saved
+
+
+@pytest.mark.parametrize(
+    "action,state", [("commit", "COMMITTED"), ("discard", "DISCARDED")]
+)
+def test_trade_rejects_nul_reason(flow, setup, action, state):
+    path, draft = create_draft(flow, trade_input(setup))
+    saved = retry_with_valid_reason(
+        flow, path, action, {"draft_token": draft["draft_token"]}
+    )
+    assert saved["version_state"] == state
+
+
+def test_fixing_set_rejects_nul_reason(flow, setup):
+    market = started_market(flow, setup)
+    first(flow, setup)
+    saved = retry_with_valid_reason(
+        flow,
+        "/markets/" + market["market_id"],
+        "fixing-set",
+        {"expected_revision": market["revision"], "fixing_cutoff": at("10:10")},
+    )
+    assert saved["revision"] == market["revision"] + 1
+    assert saved["fixing_counts"]["missing_keys"] == 0
+
+
 def test_irs_schedule_conventions(flow, setup):
     body = trade_input(setup)
     sched = body["terms"]["fixed_leg"]["schedule"]

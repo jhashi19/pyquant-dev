@@ -210,10 +210,13 @@ test("市場構築の不足から戻ると締切後の版を選べる", async ({
   await page.getByRole("link", { name: "市場の構築に戻る" }).click();
   await expect(page).toHaveURL(market + "#build");
   await expect(missing).toBeVisible();
+  const cutoff = page.getByLabel("構築用Fixingの新しい締切");
+  await expect
+    .poll(async () => Date.parse(await cutoff.inputValue()))
+    .toBe(Date.parse(at("10:05")));
   const later = page.getByRole("button", { name: "この版を使う条件に変更" });
   await expect(later).toBeVisible();
 
-  const cutoff = page.getByLabel("構築用Fixingの新しい締切");
   await cutoff.fill(at("10:06"));
   await page.getByRole("button", { name: "構築用の観測を照会" }).click();
   await page.getByRole("link", { name: "登録候補を確認" }).click();

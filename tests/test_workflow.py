@@ -12,6 +12,11 @@ def test_decision_reasons_and_warning_acknowledgement(flow):
     decisions = []
     for row in batch["rows"]:
         path = "/quotes/" + row["quote_version_id"] + "/decisions"
+        invalid = f.post(path, {"decision": "ADOPT", "reason": "a\x00b"}, 422)
+        assert (
+            invalid["code"] == "INVALID_FIELD"
+            and invalid["issues"][0]["field"] == "reason"
+        )
         assert (
             f.post(path, {"decision": "EXCLUDE", "reason": "  "}, 422)["code"]
             == "REASON_REQUIRED"
