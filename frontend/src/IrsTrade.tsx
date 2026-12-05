@@ -77,7 +77,13 @@ export function IrsTrade({ record }: { record?: Row }) {
     try {
       setField("");
       if (action === "save") {
-        const body = { ...form, terms, ref_id: ref?.ref_id };
+        const body = {
+          ...Object.fromEntries(
+            Object.entries(form).map(([k, v]) => [k, v === "" ? null : v]),
+          ),
+          terms,
+          ref_id: ref?.ref_id,
+        };
         if (!t) {
           const r = await api("/trades", "POST", { ...body, product: "IRS" });
           location.href =
@@ -165,7 +171,7 @@ export function IrsTrade({ record }: { record?: Row }) {
                       }
                     : inSchedule
                       ? { ...leg, schedule: { ...period, [k]: v || null } }
-                      : { ...leg, [k]: v },
+                      : { ...leg, [k]: v || null },
               });
               change();
             }

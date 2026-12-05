@@ -54,10 +54,15 @@ class FixingRequirement(BaseModel):
     uses: list[RequirementUse]
 
 
-class RequirementReport(BaseModel):
-    fixing_cutoff: datetime
+class RequirementCounts(BaseModel):
     required_keys: int
+    actual_keys: int
+    forecast_keys: int
     missing_keys: int
+
+
+class RequirementReport(RequirementCounts):
+    fixing_cutoff: datetime
     affected_trades: int
     items: list[FixingRequirement]
 
@@ -111,6 +116,8 @@ class PricedObservation(BaseModel):
     tenor: str
     observation_date: date
     next_business_date: date
+    forecast_from_date: date | None
+    forecast_to_date: date | None
     from_date: date
     to_date: date
     due_at: datetime
@@ -123,6 +130,7 @@ class PricedObservation(BaseModel):
 
 
 class Cashflow(BaseModel):
+    period: int | None
     leg: str | None = None
     period_no: int | None = None
     observations: list[PricedObservation] = Field(default_factory=list)
@@ -345,6 +353,7 @@ class MarketDetail(StoredDetail):
     fixing_set_id: UUID
     fixing_cutoff: datetime
     refresh_required_components: list[str]
+    fixing_counts: RequirementCounts
     missing_fixings: list[FixingRequirement]
     market_id: UUID
     state: Literal[

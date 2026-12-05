@@ -373,7 +373,7 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 
 `createMarket` は初回の締切で解決できた実績を構築用集合として下書きに結び、不足キーも返す（実績0件なら空集合）。`startBuild` は選択した構成の必須不足を422で返し、全必須構成の成功とQAをロック条件にする。`listRuns(kind=FIXING_IMPORT)` からは確定レート取込の詳細へ進む。
 
-`replaceMarketQuotes` は差替え後の観測を下書きの現締切・保持中の集合に照合し、200の `fixing_set_id, fixing_cutoff, refresh_required_components[], missing_fixings[]` を `getMarket` と同じ形式で返す。`missing_fixings[]` は保持中の集合に不足する必須キーを用途付きで返す。今回の差替えで実績として必要なキーが追加・除去された構成を再解決対象とし、差替え操作では別版を自動採用しない。`startBuild` は対象構成に未解決の不足があれば422 `MISSING_FIXING`、不足行が0件でも対象構成が再解決待ちなら422 `FIXING_SET_REFRESH_REQUIRED`。対象外の構成は部分構築できる。`resolveBuildFixings` 成功後は現revisionの再解決対象を解除する。ロックには全必須構成が解決済みであることも要する。
+`replaceMarketQuotes` は差替え後の観測を下書きの現締切・保持中の集合に照合し、200の `fixing_set_id, fixing_cutoff, refresh_required_components[], fixing_counts, missing_fixings[]` を `getMarket` と同じ形式で返す。`fixing_counts` はその条件の観測キー件数を `required_keys, actual_keys, forecast_keys, missing_keys` で返す。`missing_fixings[]` は保持中の集合に不足する必須キーを用途付きで返す。今回の差替えで実績として必要なキーが追加・除去された構成を再解決対象とし、差替え操作では別版を自動採用しない。`startBuild` は対象構成に未解決の不足があれば422 `MISSING_FIXING`、不足行が0件でも対象構成が再解決待ちなら422 `FIXING_SET_REFRESH_REQUIRED`。対象外の構成は部分構築できる。`resolveBuildFixings` 成功後は現revisionの再解決対象を解除する。ロックには全必須構成が解決済みであることも要する。
 
 通常PVの `confirmPv` は期限到来済みの不足に422 `MISSING_FIXING` を返し、コンテキスト／ジョブは0件。`ApiError.fixing_cutoff` は要求の締切、`issues[]` は不足業務キーごとに1件とし、`code, message, fixing_requirement` を返す。`fixing_requirement` はプレビューの `MISSING` 行と同じ型で、`uses[]` に影響する全取引版・脚・期間・用途を含む。`job_id,status` はnull。構築の不足422も同じ形式で、用途に `component_key` を返す。`FORECAST` があり対応曲線がない場合は、通常PVの422 `MISSING_CURVE` に `issues[].index_id,tenor` を示す。利用者は不足表示から確定操作へ進み、適切な締切で再確認する。評価日What-ifでは元集合を固定し、前節の取引別警告・部分失敗を適用する。構築済み市場が使った実績と評価用の実績が別版でも、それぞれの来歴を保存する。
 
@@ -384,7 +384,7 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 ```json
 {
   "fixing_cutoff": "2025-04-21T10:05:00+09:00",
-  "required_keys": 2, "missing_keys": 1, "affected_trades": 1,
+  "required_keys": 2, "actual_keys": 0, "forecast_keys": 1, "missing_keys": 1, "affected_trades": 1,
   "items": [
     {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-18","due_at":"2025-04-21T10:00:00+09:00","status":"MISSING","fixing_version_id":null,"later_confirmed_version_id":"00000000-0000-4000-8000-000000000018","later_confirmed_at":"2025-04-21T10:10:00+09:00","uses":[{"trade_version_id":"00000000-0000-4000-8000-000000000021","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-18","to_date":"2025-04-21","days":3}]},
     {"index_id":"SYN-ON","tenor":"ON","observation_date":"2025-04-21","due_at":"2025-04-22T10:00:00+09:00","status":"FORECAST","fixing_version_id":null,"uses":[{"trade_version_id":"00000000-0000-4000-8000-000000000021","leg":"FLOAT","period":1,"purpose":"COUPON","from_date":"2025-04-21","to_date":"2025-04-22","days":1}]}
@@ -401,6 +401,8 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | IRS | `fixed_leg{direction,rate,schedule}, float_leg{direction,index_id,tenor,spread,schedule}`。観測方式は指数版から解決 | 両脚の期間、固定額、変動側の観測要求と未定額。評価後は符号付き2脚と合計PV |
 | FRA | `side, start_date, end_date, fixed_rate, index_id, tenor, settlement_method=ISDA_START, rule_key` | 観測日・期首決済日・精算額式。評価後は精算1行又は決済後残存0行 |
 | FIXED_BOND／FLOATING_BOND | `side,issuer_key,credit_rule,settlement_date,redemption_amount,consideration,coupon_schedule`。固定はcoupon_rate、変動はindex_id・tenor・spread。considerationは金額、Dirty価格、又はClean価格＋合意済み経過利息のいずれか | 利息・償還・取引対価を区別。評価後は価格用受渡日・Clean・Dirty・経過利息と使用した観測を返す |
+
+IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す。符号と指数表記を使用できる。PATCHの省略・null規則は脚と日程の各項目にも適用する。複数期の明示ロール日は、最終スタブでは契約開始日、初回スタブでは契約終了日と一致させる。指定日がその月に存在しない場合は月末を用いる。矛盾は営業日調整前に `terms.<脚>.schedule.roll_day` の422とする。変動脚の `observation_shift`・`lookback`・`lockout` は省略・null・整数の0を受け付ける。プレビュー・コミット・版照会の受払は `payment_date,event_key,payment_no` 順、各期間の観測は `observation_no` 順で返す。
 
 例えば合成IRSの変動脚は `{"direction":"RECEIVE","index_id":"SYN-ON","tenor":"ON","spread":"0","schedule":{"start":"2025-04-18","end":"2025-04-22","frequency":"TERM","rule_key":"SYN-365-P1"}}`。固定脚は同一日程、PAY、rate="0.0365"。両脚の契約プレビューで04-23の支払を確認し、変動側のamountはnullと算式、評価後の `getPvResults` には額500.06と使用した2観測を返す。[検算・操作手順](acceptance.md#fixingと線形商品の受入例)
 

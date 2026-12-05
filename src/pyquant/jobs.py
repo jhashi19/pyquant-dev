@@ -556,7 +556,7 @@ def results(job_id: UUID):
         for r in items:
             r["cashflows"] = rows(
                 c,
-                """SELECT cf.*,result_ccy AS ccy,p.leg,p.period_no FROM pv_cf cf JOIN payment p USING(trade_version_id,event_key,payment_no)
+                """SELECT cf.*,result_ccy AS ccy,p.leg,p.period_no,p.period_no AS period FROM pv_cf cf JOIN payment p USING(trade_version_id,event_key,payment_no)
                 WHERE job_id=%s AND attempt_id=%s AND trade_id=%s AND result_ccy=%s ORDER BY cf.payment_date,event_key,payment_no""",
                 (job_id, attempt, r["trade_id"], r["result_ccy"]),
             )
@@ -566,6 +566,8 @@ def results(job_id: UUID):
                         c,
                         """SELECT o.index_id,'ON' AS tenor,o.observation_date,o.next_business_date,o.due_at,
                        o.applied_from AS from_date,o.applied_to AS to_date,o.applied_to-o.applied_from AS days,
+                       CASE WHEN p.forecast_artifact_id IS NOT NULL THEN o.observation_date END AS forecast_from_date,
+                       CASE WHEN p.forecast_artifact_id IS NOT NULL THEN o.next_business_date END AS forecast_to_date,
                        p.rate,p.fixing_version_id,p.forecast_artifact_id,a.build_attempt_id,
                        CASE WHEN p.fixing_version_id IS NULL THEN 'FORECAST' ELSE 'ACTUAL' END AS status
                        FROM pv_observation p JOIN irs_observation o USING(trade_version_id,period_no,observation_no)

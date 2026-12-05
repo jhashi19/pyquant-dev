@@ -126,6 +126,8 @@ def requirements(c, uses, cutoff, frozen=None, hints=True, *, before=None):
         "items": items,
         "required_keys": len(items),
         "affected_trades": len(affected),
+        "actual_keys": sum(r["status"] == "ACTUAL" for r in items),
+        "forecast_keys": sum(r["status"] == "FORECAST" for r in items),
         "missing_keys": sum(r["status"] == "MISSING" for r in items),
     }
 

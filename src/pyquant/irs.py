@@ -1,19 +1,24 @@
 """Resolve overnight IRS draft terms to immutable contract payments and observations."""
 
+import re
 from calendar import monthrange
 from dataclasses import asdict
-from datetime import date
+from datetime import date, timezone
 from decimal import Decimal, InvalidOperation
+from itertools import pairwise
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_serializer
 
 from . import irs_curves, requirements
 from .db import Problem, js, one, rows
 from .overnight import CouponPeriod, coupon_period, overnight_observations
 from .reference import get_ref
-import itertools
 
 FLOAT_FORMULA = "符号 × N × (複利因子 − 1 ＋ spread × ACT/365F)"
+
+
+DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
+OBSERVATION_OPTIONS = ("observation_shift", "lookback", "lockout")
 
 
 class DraftFields(BaseModel):
@@ -26,9 +31,16 @@ class ScheduleInput(DraftFields):
     end: str | None = None
     frequency: str | None = None
     rule_key: str | None = None
-    roll_day: int | str | None = None
+    roll_day: StrictInt | str | None = None
     stub: str | None = None
-    payment_lag_business_days: int | None = None
+    payment_lag_business_days: StrictInt | None = None
+
+    @field_validator("roll_day", mode="before")
+    @classmethod
+    def roll_type(cls, value):
+        if value is not None and type(value) not in (int, str):
+            raise ValueError("ロール日には1〜31またはEOMを指定してください")
+        return value
 
 
 class FixedLeg(DraftFields):
@@ -43,6 +55,18 @@ class FloatingLeg(DraftFields):
     tenor: str | None = None
     spread: str | None = None
     schedule: ScheduleInput | None = None
+    observation_shift: StrictInt | None = None
+    lookback: StrictInt | None = None
+    lockout: StrictInt | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        # Existing createTrade receipts include these optional inputs only when supplied.
+        data = handler(self)
+        for name in OBSERVATION_OPTIONS:
+            if name not in self.model_fields_set:
+                data.pop(name, None)
+        return data
 
 
 class IrsInput(DraftFields):
@@ -61,20 +85,65 @@ def keys(value, allowed, path):
         invalid(f"{path}.{name}", "この契約条件には対応していません")
 
 
-def rate(value, path):
+def storable_decimal(number, path):
+    if (
+        not number.is_finite()
+        or number.adjusted() > 131071
+        or number.as_tuple().exponent < -16383
+    ):
+        invalid(path, "PostgreSQLのnumericに保存できる範囲を超えています")
+    return number
+
+
+def decimal_input(value, path):
+    if not isinstance(value, str) or DECIMAL_TEXT.fullmatch(value) is None:
+        invalid(path, "ASCIIの十進文字列を指定してください")
     try:
-        if not isinstance(value, str):
-            invalid(path)
-        number = Decimal(value)
-        if (
-            not number.is_finite()
-            or number.adjusted() > 131071
-            or number.as_tuple().exponent < -16383
-        ):
-            invalid(path)
-        return number
+        return storable_decimal(Decimal(value), path)
     except InvalidOperation:
         invalid(path)
+
+
+def fixed_coupon_amount(notional, rate, period, direction):
+    amount = notional * rate * (period.end - period.start).days / 365
+    if direction == "PAY":
+        amount = -amount
+    storable_decimal(amount, "terms.fixed_leg.rate")
+    # Match the sign of zero and scale returned by PostgreSQL numeric.
+    return Decimal(format(amount.copy_abs() if amount.is_zero() else amount, "f"))
+
+
+def check_text(value, path):
+    """PostgreSQL text and jsonb reject NUL, including inside unknown draft fields."""
+    if isinstance(value, str) and "\x00" in value:
+        invalid(path, "NUL文字を含む値は保存できません")
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if "\x00" in key:
+                invalid(path, "項目名にNUL文字は使用できません")
+            check_text(child, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            check_text(child, f"{path}[{index}]")
+
+
+def merge_terms(previous, patch):
+    if not isinstance(patch, dict):
+        return patch
+    result = previous.copy() if isinstance(previous, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = merge_terms(result.get(key), value)
+    return result
+
+
+def validate_rate_inputs(terms):
+    for leg, name in (("fixed_leg", "rate"), ("float_leg", "spread")):
+        value = (terms.get(leg) or {}).get(name)
+        if value is not None:
+            decimal_input(value, f"terms.{leg}.{name}")
 
 
 def terms_detail(c, vid):
@@ -134,18 +203,21 @@ def contract_periods(schedule, ref, path):
     lag = schedule.get("payment_lag_business_days")
     if lag is None:
         lag = rule["payment_lag_business_days"]
-    if lag < 0:
+    if type(lag) is not int or lag < 0:
         invalid(path + ".payment_lag_business_days")
     frequency = schedule.get("frequency")
     boundaries = [start, end]
     if frequency == "TERM":
-        if schedule.get("stub") or schedule.get("roll_day") is not None:
-            invalid(path + ".frequency", "単一期のロール日・スタブは省略してください")
+        for name in ("stub", "roll_day"):
+            if schedule.get(name) is not None:
+                invalid(path + "." + name, "単一期のロール日・スタブは省略してください")
     else:
         months = {"1M": 1, "3M": 3, "6M": 6, "1Y": 12}.get(frequency)
         if months is None:
             invalid(path + ".frequency")
-        stub = schedule.get("stub") or "SHORT_FINAL"
+        stub = schedule.get("stub")
+        if stub is None:
+            stub = "SHORT_FINAL"
         if stub not in ("SHORT_INITIAL", "LONG_INITIAL", "SHORT_FINAL", "LONG_FINAL"):
             invalid(path + ".stub")
         backwards = stub.endswith("INITIAL")
@@ -155,22 +227,28 @@ def contract_periods(schedule, ref, path):
         )
         if roll != "EOM" and str(roll) not in {str(d) for d in range(1, 32)}:
             invalid(path + ".roll_day")
+        # Only the designated end may be a stub. Anchor the opposite end
+        # on the unadjusted roll date, clipping 29..31 in shorter months.
+        roll = 31 if roll == "EOM" else int(roll)
+        if anchor.day != min(roll, monthrange(anchor.year, anchor.month)[1]):
+            invalid(
+                path + ".roll_day",
+                "スタブと反対側の契約境界をロール日に合わせてください",
+            )
         regular = [anchor]
         month_index = anchor.year * 12 + anchor.month - 1
         while True:
             month_index += -months if backwards else months
             year, month = divmod(month_index, 12)
             last_day = monthrange(year, month + 1)[1]
-            candidate = date(
-                year, month + 1, last_day if roll == "EOM" else min(int(roll), last_day)
-            )
+            candidate = date(year, month + 1, min(roll, last_day))
             if candidate <= limit if backwards else candidate >= limit:
                 break
             regular.append(candidate)
         if candidate != limit and stub.startswith("LONG") and len(regular) > 1:
             regular.pop()
         boundaries = sorted([*regular, limit])
-    for left, right in itertools.pairwise(boundaries):
+    for left, right in pairwise(boundaries):
         try:
             period = coupon_period(left, right, calendar, lag)
         except Problem as exc:
@@ -211,21 +289,25 @@ def contract(c, t):
         value = terms.get(leg)
         keys(
             value,
-            ("direction", "schedule", "rate")
-            if fixed
-            else ("direction", "schedule", "index_id", "tenor", "spread"),
+            ("direction", "schedule", "rate") if fixed else FloatingLeg.model_fields,
             path,
         )
         if value.get("direction") not in ("RECEIVE", "PAY") or (
             not fixed and value["direction"] == terms["fixed_leg"]["direction"]
         ):
             invalid(path + ".direction")
-        number = rate(
+        number = decimal_input(
             value.get("rate" if fixed else "spread"),
             path + (".rate" if fixed else ".spread"),
         )
         periods = contract_periods(value.get("schedule"), ref, path + ".schedule")
         if not fixed:
+            for name in OBSERVATION_OPTIONS:
+                option = value.get(name)
+                if option is not None and (type(option) is not int or option != 0):
+                    invalid(
+                        path + "." + name, "後決め観測の調整日数は0を指定してください"
+                    )
             idx = ref.get("index_conventions", {}).get(value.get("index_id"))
             if not idx or idx["ccy"] != t["cf_ccy"]:
                 invalid(path + ".index_id")
@@ -235,7 +317,14 @@ def contract(c, t):
             observations = []
             if not fixed:
                 observations = [
-                    dict(asdict(o), observation_no=i)
+                    dict(
+                        asdict(o),
+                        observation_no=i,
+                        due_at=o.due_at.astimezone(timezone.utc),
+                        trade_version_id=t["trade_version_id"],
+                        leg="FLOAT",
+                        period_no=no,
+                    )
                     for i, o in enumerate(
                         overnight_observations(
                             period.start, period.end, ref["calendar"], idx
@@ -246,6 +335,7 @@ def contract(c, t):
             name = "FIXED" if fixed else "FLOAT"
             payments.append(
                 {
+                    "trade_version_id": t["trade_version_id"],
                     "event_key": name + "_COUPON",
                     "payment_no": no,
                     "leg": name,
@@ -255,18 +345,18 @@ def contract(c, t):
                     "unadjusted_date": unadjusted_end,
                     "payment_date": period.payment_date,
                     "ccy": t["cf_ccy"],
-                    "amount": t["notional"]
-                    * number
-                    * (period.end - period.start).days
-                    / 365
-                    * (1 if value["direction"] == "RECEIVE" else -1)
+                    "amount": fixed_coupon_amount(
+                        t["notional"], number, period, value["direction"]
+                    )
                     if fixed
                     else None,
                     "formula": None if fixed else FLOAT_FORMULA,
                     "observations": observations,
                 }
             )
-    return payments
+    return sorted(
+        payments, key=lambda p: (p["payment_date"], p["event_key"], p["payment_no"])
+    )
 
 
 def store_schedule(c, t, payments):
@@ -277,8 +367,8 @@ def store_schedule(c, t, payments):
                  fixed_schedule=%s,float_schedule=%s WHERE trade_version_id=%s""",
         (
             floating["direction"] == "RECEIVE",
-            fixed["rate"],
-            floating["spread"],
+            Decimal(fixed["rate"]),
+            Decimal(floating["spread"]),
             floating["index_id"],
             floating["tenor"],
             js(fixed["schedule"]),

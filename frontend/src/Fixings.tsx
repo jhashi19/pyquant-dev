@@ -15,25 +15,32 @@ import {
 } from "./common";
 
 const params = new URLSearchParams(location.search);
-const back = params.get("return") || "";
+const requestedBack = params.get("return") || "";
+const back = /^\/markets\/[a-f0-9-]{36}$/.test(requestedBack)
+  ? requestedBack + "#build"
+  : requestedBack;
 const safeBack =
   back === "/calculations/pv?resume=1" ||
-  /^\/markets\/[a-f0-9-]{36}$/.test(back)
+  /^\/markets\/[a-f0-9-]{36}(?:\?fixing_cutoff=[\w.%:+-]+)?#build$/.test(back)
     ? back
     : "";
+const backLabel = safeBack.startsWith("/markets/")
+  ? "市場の構築に戻る"
+  : "元の計算条件に戻る";
 function link(path: string, values: Record<string, string> = {}) {
   const q = new URLSearchParams(values);
   if (safeBack) q.set("return", safeBack);
   return path + (q.size ? "?" + q : "");
 }
-const versionUrl = (id: string) => link("/fixing-versions/" + id);
+const versionUrl = (id: string, returnTo?: string) =>
+  link("/fixing-versions/" + id, returnTo ? { return: returnTo } : {});
 const originUrl = (r: Row) =>
   link("/fixing-imports/" + r.import_id) + "#row-" + r.row_no;
 function Navigation() {
   return (
     <p>
       <a href={link("/fixings")}>確定レート一覧</a>　
-      {safeBack && <a href={safeBack}>元の計算条件に戻る</a>}
+      {safeBack && <a href={safeBack}>{backLabel}</a>}
     </p>
   );
 }
@@ -51,10 +58,8 @@ export function Requirements({
   return (
     <section>
       <h3>
-        必要な観測 {items.length}件 ／ 実績{" "}
-        {items.filter((r) => r.status === "ACTUAL").length}件 ／ 予測{" "}
-        {items.filter((r) => r.status === "FORECAST").length}件 ／ 不足{" "}
-        {report.missing_keys}件
+        必要な観測 {report.required_keys}件 ／ 実績 {report.actual_keys}件 ／
+        予測 {report.forecast_keys}件 ／ 不足 {report.missing_keys}件
       </h3>
       <Grid
         items={items}
@@ -87,7 +92,7 @@ export function Requirements({
             label: "この計算で使う値",
             render: (r) =>
               r.fixing_version_id ? (
-                <a href={versionUrl(r.fixing_version_id)}>実績版</a>
+                <a href={versionUrl(r.fixing_version_id, returnTo)}>実績版</a>
               ) : r.status === "FORECAST" ? (
                 "予測曲線を使用"
               ) : (
@@ -113,7 +118,12 @@ export function Requirements({
                   {r.later_confirmed_at && (
                     <p>
                       締切後の {dateTime(r.later_confirmed_at)} に
-                      <a href={versionUrl(r.later_confirmed_version_id)}>
+                      <a
+                        href={versionUrl(
+                          r.later_confirmed_version_id,
+                          returnTo,
+                        )}
+                      >
                         確定した版
                       </a>
                       があります。
@@ -239,7 +249,7 @@ export function FixingHome() {
     <>
       <header>
         <h1>確定レート（Fixing）</h1>
-        {safeBack && <a href={safeBack}>元の計算条件に戻る</a>}
+        {safeBack && <a href={safeBack}>{backLabel}</a>}
       </header>
       <section className="panel">
         <div className="fields">

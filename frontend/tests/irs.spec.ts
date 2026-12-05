@@ -21,6 +21,16 @@ async function runPv(page: Page, amount: string) {
   return job;
 }
 
+async function replayJob(page: Page, job: string) {
+  await page
+    .getByRole("button", { name: "同一条件で再実行", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "この条件で再実行", exact: true })
+    .click();
+  await expect(page).not.toHaveURL(job);
+}
+
 test("後決めIRSと確定レートの不足、訂正、再実行", async ({ page }) => {
   test.setTimeout(120000);
   clock("2025-04-18T12:00:00+09:00");
@@ -138,17 +148,83 @@ test("後決めIRSと確定レートの不足、訂正、再実行", async ({ pa
   const j2 = await runPv(page, "400.12");
   expect(j2).not.toBe(j1);
   await page.goto(j1);
-  await page
-    .getByRole("button", { name: "同一条件で再実行", exact: true })
-    .click();
-  await page
-    .getByRole("button", { name: "この条件で再実行", exact: true })
-    .click();
-  await expect(page).not.toHaveURL(j1);
+  await replayJob(page, j1);
   await page.getByRole("link", { name: "PV結果", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "100.06 JPY", exact: true }),
   ).toBeVisible();
   await page.getByRole("link", { name: "使用した実績版" }).click();
   await expect(page.getByRole("link", { name: "CSVの行2" })).toBeVisible();
+
+  await page.goto(url + "/calculations/pv?resume=1");
+  await page.getByLabel("評価日", { exact: true }).fill("2025-04-23");
+  await runPv(page, "0.00");
+  const cashflows = page
+    .getByRole("table")
+    .filter({ has: page.getByRole("columnheader", { name: "受払内容" }) });
+  await expect(cashflows).toBeVisible();
+  await expect(cashflows.locator("tbody tr")).toHaveCount(0);
+});
+
+test("復元したIRSの再実行と入力来歴", async ({ page }) => {
+  const job = url + "/jobs/" + process.env.PYQUANT_TEST_JOB;
+  await page.goto(job);
+  await replayJob(page, job);
+  await page.getByRole("link", { name: "PV結果", exact: true }).click();
+  const result = page.url();
+  await expect(
+    page.getByRole("heading", { name: "100.06 JPY", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "使用した実績版" }).click();
+  await expect(page.getByText("SUPERSEDED", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "CSVの行2" }).click();
+  await expect(page.locator("#row-2")).toContainText("3.65,%");
+  await page.goto(result);
+  await page.getByRole("link", { name: "使用した予測曲線" }).click();
+  const artifact = page.locator("article" + new URL(page.url()).hash);
+  await expect(artifact).toContainText("SYN-ON-1D");
+  await artifact.locator('a[href*="/builds/"]').click();
+  await expect(
+    page.getByRole("heading", { name: "構築試行", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: /行3$/ }).click();
+  await expect(page.getByText("irs_market.csv", { exact: true })).toBeVisible();
+  await expect(page.locator("#row-3")).toContainText("SYN-ON-1D,7.30,%");
+});
+
+test("市場構築の不足から戻ると締切後の版を選べる", async ({ page }) => {
+  const market = url + "/markets/" + process.env.PYQUANT_TEST_MARKET;
+  await page.goto(market + "#build");
+  const missing = page.getByRole("heading", {
+    name: /必要な観測 2件.*実績 0件.*予測 1件.*不足 1件/,
+  });
+  await expect(missing).toBeVisible();
+  await page.getByRole("link", { name: "登録候補を確認" }).click();
+  await page.getByRole("link", { name: "手入力で登録" }).click();
+  clock(at("10:10"));
+  await page.getByLabel("公表値", { exact: true }).fill("3.65");
+  await page.getByLabel("実公表日時（時差付き）").fill(at("10:00"));
+  await page.getByRole("button", { name: "手入力の下書きを保存" }).click();
+  await page.getByRole("button", { name: "この版を確定" }).click();
+  await expect(page.getByRole("link", { name: "訂正版を作成" })).toBeVisible();
+  await page.getByRole("link", { name: "市場の構築に戻る" }).click();
+  await expect(page).toHaveURL(market + "#build");
+  await expect(missing).toBeVisible();
+  const later = page.getByRole("button", { name: "この版を使う条件に変更" });
+  await expect(later).toBeVisible();
+
+  const cutoff = page.getByLabel("構築用Fixingの新しい締切");
+  await cutoff.fill(at("10:06"));
+  await page.getByRole("button", { name: "構築用の観測を照会" }).click();
+  await page.getByRole("link", { name: "登録候補を確認" }).click();
+  await page.getByRole("link", { name: "市場の構築に戻る" }).click();
+  await expect(cutoff).toHaveValue(at("10:06"));
+  await later.click();
+  await expect(
+    page.getByRole("heading", { name: /実績 1件.*予測 1件.*不足 0件/ }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "構築用集合を更新" }).click();
+  await expect(
+    page.getByText("集合の再解決が必要", { exact: false }),
+  ).toHaveCount(0);
 });

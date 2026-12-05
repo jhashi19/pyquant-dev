@@ -58,10 +58,15 @@ async def validation_handler(request: Request, exc: RequestValidationError):
             "INVALID_REQUEST", "JSON本文または要求ヘッダーの形式を確認してください", 400
         )
         return JSONResponse(problem.body, 400)
-    issues = [
-        {"field": str(e["loc"][-1]), "message": e["msg"], "code": "INVALID_FIELD"}
-        for e in exc.errors()
-    ]
+    issues = []
+    for error in exc.errors():
+        loc = error["loc"]
+        field = str(loc[-1])
+        if "terms" in loc:
+            parts = loc[loc.index("terms") :]
+            field = ".".join(map(str, parts))
+        issue = {"field": field, "message": error["msg"], "code": "INVALID_FIELD"}
+        issues.append(issue)
     return JSONResponse(
         {
             "code": "INVALID_FIELD",

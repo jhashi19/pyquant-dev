@@ -847,7 +847,7 @@ export function Results({ id }: { id: string }) {
                 .filter((c) => c.observations?.length)
                 .map((c) => (
                   <div key={c.event_key + c.payment_no}>
-                    <h3>変動脚 第{c.period_no}期の観測</h3>
+                    <h3>変動脚 第{c.period}期の観測</h3>
                     <Grid
                       items={c.observations || []}
                       columns={[
@@ -855,6 +855,16 @@ export function Results({ id }: { id: string }) {
                         { key: "from_date", label: "適用開始" },
                         { key: "to_date", label: "適用終了" },
                         { key: "days", label: "暦日数" },
+                        {
+                          key: "forecast_from_date",
+                          label: "予測曲線の参照区間",
+                          render: (o) =>
+                            o.forecast_artifact_id
+                              ? o.forecast_from_date +
+                                " 〜 " +
+                                o.forecast_to_date
+                              : "—",
+                        },
                         { key: "rate", label: "年率（小数）" },
                         {
                           key: "status",

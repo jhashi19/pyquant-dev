@@ -1073,6 +1073,8 @@ export interface components {
         };
         /** Cashflow */
         Cashflow: {
+            /** Period */
+            period: number | null;
             /** Leg */
             leg?: string | null;
             /** Period No */
@@ -1692,6 +1694,12 @@ export interface components {
             /** Spread */
             spread?: string | null;
             schedule?: components["schemas"]["ScheduleInput"] | null;
+            /** Observation Shift */
+            observation_shift?: number | null;
+            /** Lookback */
+            lookback?: number | null;
+            /** Lockout */
+            lockout?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -1888,6 +1896,7 @@ export interface components {
             fixing_cutoff: string;
             /** Refresh Required Components */
             refresh_required_components: string[];
+            fixing_counts: components["schemas"]["RequirementCounts"];
             /** Missing Fixings */
             missing_fixings: components["schemas"]["FixingRequirement"][];
             /**
@@ -2090,6 +2099,10 @@ export interface components {
              * Format: date
              */
             next_business_date: string;
+            /** Forecast From Date */
+            forecast_from_date: string | null;
+            /** Forecast To Date */
+            forecast_to_date: string | null;
             /**
              * From Date
              * Format: date
@@ -2408,17 +2421,32 @@ export interface components {
              */
             remove_quote_keys: string[];
         };
+        /** RequirementCounts */
+        RequirementCounts: {
+            /** Required Keys */
+            required_keys: number;
+            /** Actual Keys */
+            actual_keys: number;
+            /** Forecast Keys */
+            forecast_keys: number;
+            /** Missing Keys */
+            missing_keys: number;
+        };
         /** RequirementReport */
         RequirementReport: {
+            /** Required Keys */
+            required_keys: number;
+            /** Actual Keys */
+            actual_keys: number;
+            /** Forecast Keys */
+            forecast_keys: number;
+            /** Missing Keys */
+            missing_keys: number;
             /**
              * Fixing Cutoff
              * Format: date-time
              */
             fixing_cutoff: string;
-            /** Required Keys */
-            required_keys: number;
-            /** Missing Keys */
-            missing_keys: number;
             /** Affected Trades */
             affected_trades: number;
             /** Items */

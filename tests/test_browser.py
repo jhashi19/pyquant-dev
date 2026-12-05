@@ -342,7 +342,12 @@ def test_browser_replay_after_restore(
         run_browser("保管wheel配備後", env, tmp_path)
 
 
-def test_browser_overnight_irs(database, seed_stage, wheel_archive, tmp_path):
+def test_browser_overnight_irs(
+    database, seed_stage, wheel_archive, tmp_path, pgserver, monkeypatch
+):
+    from helpers import restore_database
+    from pyquant import db
+
     seed_stage(2)
     env = environment(wheel_archive)
     with ExitStack() as stack:
@@ -356,3 +361,44 @@ def test_browser_overnight_irs(database, seed_stage, wheel_archive, tmp_path):
                 )
             )
         run_browser("後決めIRSと確定レート", env, tmp_path)
+
+    with db.session() as c:
+        first_job = db.one(
+            c,
+            """SELECT job_id FROM evaluation JOIN context USING(context_id)
+            WHERE source_job_id IS NULL AND valuation_date='2025-04-21' AND fixing_cutoff='2025-04-21 12:00+09'""",
+        )["job_id"]
+    restore_database(pgserver, tmp_path, monkeypatch)
+    restored = tmp_path / "restored-ui"
+    restored.mkdir()
+    env = environment(wheel_archive) | {"PYQUANT_TEST_JOB": str(first_job)}
+    with ExitStack() as stack:
+        start_servers(stack, env, restored)
+        stack.enter_context(
+            service(
+                [sys.executable, "-m", "pyquant.cli", "worker", "--role", "EVAL"],
+                env,
+                restored / "EVAL.log",
+            )
+        )
+        run_browser("復元したIRSの再実行と入力来歴", env, restored)
+
+
+def test_browser_market_fixing_return(flow, seed_stage, wheel_archive, tmp_path):
+    from test_irs_workflow import stage2_settings, started_market
+
+    seed_stage(2)
+    m = started_market(flow, stage2_settings(flow))
+    env = environment(wheel_archive) | {"PYQUANT_TEST_MARKET": m["market_id"]}
+    with ExitStack() as stack:
+        start_servers(stack, env, tmp_path)
+        run_browser("市場構築の不足から戻る", env, tmp_path)
+    updated = flow.get("/markets/" + m["market_id"])
+    assert updated["revision"] == m["revision"] + 1
+    assert updated["missing_fixings"] == []
+    assert updated["fixing_counts"] == {
+        "actual_keys": 1,
+        "forecast_keys": 1,
+        "missing_keys": 0,
+        "required_keys": 2,
+    }

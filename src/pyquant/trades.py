@@ -50,10 +50,8 @@ class Terms(BaseModel):
 
     @field_validator("notional", "redemption_amount", "purchase_amount", mode="before")
     @classmethod
-    def decimal_string(cls, v):
-        if v is not None and not isinstance(v, str):
-            raise ValueError("金額には十進文字列を指定してください")
-        return v
+    def decimal_string(cls, v, info):
+        return irs.decimal_input(v, info.field_name) if v is not None else None
 
 
 class NewTrade(Terms):
@@ -75,7 +73,7 @@ class NewIrs(BaseModel):
     @field_validator("notional", mode="before")
     @classmethod
     def decimal_string(cls, value):
-        return Terms.decimal_string(value)
+        return irs.decimal_input(value, "notional") if value is not None else None
 
 
 class EditTrade(Terms):
@@ -101,7 +99,7 @@ def trade_detail(c, id, vid, lock=False):
     trade["contract_state"] = "ACTIVE" if trade["committed_at"] else None
     trade["payments"] = rows(
         c,
-        "SELECT * FROM payment WHERE trade_version_id=%s ORDER BY payment_date,event_key",
+        "SELECT * FROM payment WHERE trade_version_id=%s ORDER BY payment_date,event_key,payment_no",
         (vid,),
     )
     if trade["product"] == "IRS":
@@ -206,7 +204,10 @@ def create_trade(
 ):
     def create(c):
         values = body.model_dump()
+        irs.check_text(values, "")
         terms = values.pop("terms", None)
+        if terms is not None:
+            irs.validate_rate_inputs(terms)
         cols = sql.SQL(",").join(map(sql.Identifier, values))
         slots = sql.SQL(",").join(sql.Placeholder() for _ in values)
         t = one(
@@ -238,10 +239,13 @@ def edit_trade(request: Request, trade_id: UUID, version_id: UUID, body: EditTra
     def edit(c):
         t = draft(c, trade_id, version_id, body.draft_token)
         fields = body.model_dump(exclude_unset=True, exclude={"draft_token"})
+        irs.check_text(fields, "")
         if "terms" in fields:
             if t["product"] != "IRS":
                 irs.invalid("terms")
-            irs.save_input(c, version_id, fields.pop("terms"))
+            patch = fields.pop("terms")
+            irs.validate_rate_inputs(patch or {})
+            irs.save_input(c, version_id, irs.merge_terms(t["terms"], patch))
         if t["product"] == "IRS":
             for key in fields.keys() - NewIrs.model_fields.keys():
                 irs.invalid(key)

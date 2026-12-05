@@ -220,16 +220,22 @@ def detail(c, id):
         "discardMarket": m["state"]
         in ("DRAFT", "QA_PENDING", "BUILD_FAILED", "QA_FAILED"),
     }
+    held = build_report(
+        c, m, m["fixing_cutoff"], frozen=True, hints=m["state"] == "DRAFT"
+    )
     return encoded(
         {
             **m,
-            "missing_fixings": [
-                r
-                for r in build_report(
-                    c, m, m["fixing_cutoff"], frozen=True, hints=m["state"] == "DRAFT"
-                )["items"]
-                if r["status"] == "MISSING"
-            ],
+            "fixing_counts": {
+                key: held[key]
+                for key in (
+                    "required_keys",
+                    "actual_keys",
+                    "forecast_keys",
+                    "missing_keys",
+                )
+            },
+            "missing_fixings": [r for r in held["items"] if r["status"] == "MISSING"],
             "fixing_revisions": rows(
                 c,
                 """SELECT r.*,o.cutoff old_cutoff,n.cutoff new_cutoff FROM market_fixing_revision r

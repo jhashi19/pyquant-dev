@@ -14,13 +14,17 @@ PREVIEW = "/fixing-requirements/preview"
 @pytest.fixture
 def setup(flow, seed_stage):
     seed_stage(2)
+    return stage2_settings(flow)
+
+
+def stage2_settings(flow):
     settings = flow.get("/settings")["items"]
     return {s["kind"]: s["setting_id"] for s in settings if s["version_no"] == 2} | {
         "ref_id": next(s["ref_id"] for s in settings if s["version_no"] == 2)
     }
 
 
-def trade(f, setup):
+def trade_input(setup):
     schedule = {
         "start": "2025-04-18",
         "end": "2025-04-22",
@@ -34,26 +38,30 @@ def trade(f, setup):
             "index_id": "SYN-ON",
             "tenor": "ON",
             "spread": "0",
-            "schedule": schedule,
+            "schedule": schedule.copy(),
         },
     }
+    return {
+        "product": "IRS",
+        "trade_date": "2025-04-18",
+        "effective_from": "2025-04-18T00:00:00+09:00",
+        "ref_id": setup["ref_id"],
+        "book_key": "SYN-BOOK-1",
+        "cf_ccy": "JPY",
+        "collateral_ccy": "JPY",
+        "notional": "1000000",
+        "terms": terms,
+    }
+
+
+def create_draft(f, body):
+    d = f.post("/trades", body, 201)
+    return "/trades/" + d["trade_id"] + "/versions/" + d["trade_version_id"], d
+
+
+def trade(f, setup):
     f.clock.write_text("2025-04-18T12:00:00+09:00")
-    t = f.post(
-        "/trades",
-        {
-            "product": "IRS",
-            "trade_date": "2025-04-18",
-            "effective_from": "2025-04-18T00:00:00+09:00",
-            "ref_id": setup["ref_id"],
-            "book_key": "SYN-BOOK-1",
-            "cf_ccy": "JPY",
-            "collateral_ccy": "JPY",
-            "notional": "1000000",
-            "terms": terms,
-        },
-        201,
-    )
-    path = "/trades/" + t["trade_id"] + "/versions/" + t["trade_version_id"]
+    path, t = create_draft(f, trade_input(setup))
     preview = f.post(path + "/preview")
     assert [p["payment_date"] for p in preview["payments"]] == ["2025-04-23"] * 2
     assert preview["payments"][1]["amount"] is None
@@ -180,7 +188,18 @@ def test_irs_replay_and_restore(flow, setup, pgserver, tmp_path, monkeypatch):
     assert fixed["amount"] == pytest.approx(-400) and floating[
         "amount"
     ] == pytest.approx(500.06)
+    assert [cf["period"] for cf in (fixed, floating)] == [1, 1]
     actual, forecast = floating["observations"]
+    assert (
+        actual["forecast_from_date"]
+        is actual["forecast_to_date"]
+        is actual["forecast_artifact_id"]
+        is None
+    )
+    assert (forecast["forecast_from_date"], forecast["forecast_to_date"]) == (
+        "2025-04-21",
+        "2025-04-22",
+    )
     assert actual["fixing_version_id"] == f1 and actual["days"] == 3
     assert forecast["forecast_artifact_id"] == next(
         a["artifact_id"]
@@ -237,8 +256,7 @@ def test_irs_replay_and_restore(flow, setup, pgserver, tmp_path, monkeypatch):
     assert settled["report_total"] == 0 and not settled["items"][0]["cashflows"]
 
 
-def test_started_build_replacement(flow, setup):
-    f = flow
+def started_market(f, setup):
     m = market(f, setup, "10:05")
     path = "/markets/" + m["market_id"]
     lines = (EXAMPLES / "irs_market.csv").read_text().splitlines()
@@ -250,7 +268,7 @@ def test_started_build_replacement(flow, setup):
         + lines[1].replace("JPY-OIS-SYN,0", "JPY-OIS-STARTED-SYN,4.5630475")
         + "\n",
     )
-    m = f.post(
+    return f.post(
         path + "/quotes",
         {
             "replace_decision_ids": started,
@@ -260,6 +278,18 @@ def test_started_build_replacement(flow, setup):
         },
         method="PATCH",
     )
+
+
+def test_started_build_replacement(flow, setup):
+    f = flow
+    m = started_market(f, setup)
+    path = "/markets/" + m["market_id"]
+    assert m["fixing_counts"] == {
+        "actual_keys": 0,
+        "forecast_keys": 1,
+        "missing_keys": 1,
+        "required_keys": 2,
+    }
     assert (
         m["refresh_required_components"] == ["JPY_DISCOUNT"]
         and len(m["missing_fixings"]) == 1
@@ -360,7 +390,7 @@ def test_irs_invalid_terms_and_partial_draft(flow, setup):
             == "terms.float_leg.schedule.observation_shift"
         )
     assert not f.get(path)["payments"]
-    del terms["float_leg"]["schedule"]["observation_shift"]
+    terms["float_leg"]["schedule"]["observation_shift"] = None
     terms["float_leg"]["tenor"] = "3M"
     f.post(path, {"draft_token": t["draft_token"], "terms": terms}, method="PATCH")
     assert (
@@ -380,35 +410,170 @@ def test_irs_invalid_terms_and_partial_draft(flow, setup):
 )
 def test_irs_monthly_periods(flow, setup, stub, ends):
     f = flow
-    template = trade(f, setup)
-    fields = (
-        "product",
-        "trade_date",
-        "effective_from",
-        "book_key",
-        "notional",
-        "cf_ccy",
-        "collateral_ccy",
-        "ref_id",
-        "terms",
-    )
-    body = {k: template[k] for k in fields}
+    body = trade_input(setup)
     for leg in body["terms"].values():
         leg["schedule"].update(
             start="2025-01-31", end="2025-04-15", frequency="1M", stub=stub
         )
         if stub.endswith("FINAL"):
             leg["schedule"]["roll_day"] = "EOM"
-    d = f.post("/trades", body, 201)
-    path = "/trades/" + d["trade_id"] + "/versions/" + d["trade_version_id"]
-    for result in (
-        f.post(path + "/preview"),
-        f.post(path + "/commit", {"draft_token": d["draft_token"]}),
-    ):
-        for leg in ("FIXED", "FLOAT"):
-            payments = sorted(
-                (p for p in result["payments"] if p["leg"] == leg),
-                key=lambda p: p["period_no"],
+    path, d = create_draft(f, body)
+    payments = f.post(path + "/preview")["payments"]
+    assert (
+        payments
+        == f.post(path + "/commit", {"draft_token": d["draft_token"]})["payments"]
+        == f.get(path)["payments"]
+    )
+    assert [
+        (p["payment_date"], p["event_key"], p["payment_no"]) for p in payments
+    ] == sorted((p["payment_date"], p["event_key"], p["payment_no"]) for p in payments)
+    for leg in ("FIXED", "FLOAT"):
+        coupons = [p for p in payments if p["leg"] == leg]
+        assert [p["end_date"] for p in coupons] == ends
+        assert [p["payment_no"] for p in coupons] == list(range(1, len(ends) + 1))
+
+
+def invalid_field(response, field):
+    assert response["code"] == "INVALID_FIELD"
+    assert {issue["field"] for issue in response["issues"]} == {field}
+
+
+def test_irs_schedule_conventions(flow, setup):
+    body = trade_input(setup)
+    sched = body["terms"]["fixed_leg"]["schedule"]
+    sched.update(start="2025-01-10", end="2025-04-25", frequency="1M")
+    for roll, stub, field in [
+        (25, "SHORT_FINAL", "roll_day"),
+        (15, "SHORT_INITIAL", "roll_day"),
+        ("EOM", "LONG_INITIAL", "roll_day"),
+        (10, "", "stub"),
+    ]:
+        sched.update(roll_day=roll, stub=stub)
+        path, draft = create_draft(flow, body)
+        for route in ("preview", "commit"):
+            invalid_field(
+                flow.post(
+                    path + "/" + route, {"draft_token": draft["draft_token"]}, 422
+                ),
+                "terms.fixed_leg.schedule." + field,
             )
-            assert [p["end_date"] for p in payments] == ends
-            assert [p["payment_no"] for p in payments] == list(range(1, len(ends) + 1))
+        assert flow.get(path)["payments"] == []
+    sched.update(start="2025-02-28", end="2025-04-15", roll_day=31, stub="SHORT_FINAL")
+    path, _ = create_draft(flow, body)
+    assert [
+        p["unadjusted_date"]
+        for p in flow.post(path + "/preview")["payments"]
+        if p["leg"] == "FIXED"
+    ] == ["2025-03-31", "2025-04-15"]
+
+
+def test_irs_rejects_invalid_draft_inputs(flow, setup):
+    base = trade_input(setup)
+    path, draft = create_draft(flow, base)
+    cases = (
+        [
+            ({"terms": {"fixed_leg": {"rate": v}}}, "terms.fixed_leg.rate")
+            for v in ("０.０３", "0.0_365", " 0.0365 ", "0.0365\n", "0.0\x001")
+        ]
+        + [({"notional": v}, "notional") for v in ("１０００", "1_000")]
+        + [
+            ({"terms": {"float_leg": {"spread": "０.０１"}}}, "terms.float_leg.spread"),
+            (
+                {"terms": {"fixed_leg": {"extra": [{"source": "a\x00b"}]}}},
+                "terms.fixed_leg.extra[0].source",
+            ),
+            ({"terms": {"fixed_leg": {"bad\x00key": 1}}}, "terms.fixed_leg"),
+            (
+                {"terms": {"float_leg": {"schedule": {"roll_day": True}}}},
+                "terms.float_leg.schedule.roll_day",
+            ),
+            (
+                {
+                    "terms": {
+                        "float_leg": {"schedule": {"payment_lag_business_days": False}}
+                    }
+                },
+                "terms.float_leg.schedule.payment_lag_business_days",
+            ),
+            ({"terms": {"float_leg": {"lookback": False}}}, "terms.float_leg.lookback"),
+        ]
+    )
+    for patch, field in cases:
+        invalid_field(flow.post("/trades", base | patch, 422), field)
+        invalid_field(
+            flow.post(
+                path, patch | {"draft_token": draft["draft_token"]}, 422, method="PATCH"
+            ),
+            field,
+        )
+    assert flow.get(path)["draft_token"] == draft["draft_token"]
+    with db.session() as c:
+        assert db.one(c, "SELECT count(*) AS n FROM trade_version")["n"] == 1
+        # Drafts saved before the stricter input grammar must fail consistently.
+        c.execute(
+            "UPDATE irs_terms SET entered_terms=jsonb_set(entered_terms,'{fixed_leg,rate}',%s) WHERE trade_version_id=%s",
+            (db.js("０.０３"), draft["trade_version_id"]),
+        )
+    for route in ("preview", "commit"):
+        invalid_field(
+            flow.post(path + "/" + route, {"draft_token": draft["draft_token"]}, 422),
+            "terms.fixed_leg.rate",
+        )
+    assert not flow.get(path)["payments"]
+
+
+def test_irs_patch_and_observation_options(flow, setup):
+    base = trade_input(setup)
+    path, d = create_draft(flow, base)
+
+    def patch(terms, token):
+        return {"terms": terms, "draft_token": token}
+
+    old = d["draft_token"]
+    key = uuid4()
+    change = patch({"fixed_leg": {"rate": "+4.0e-2"}}, old)
+    d = flow.post(path, change, method="PATCH", key=key)
+    assert flow.post(path, change, method="PATCH", key=key) == d
+    assert flow.post(path, change, 409, method="PATCH")["code"] == "DRAFT_CONFLICT"
+    assert d["terms"]["float_leg"]["index_id"] == "SYN-ON"
+    assert d["terms"]["fixed_leg"]["direction"] == "PAY"
+    assert d["terms"]["fixed_leg"]["schedule"]["end"] == "2025-04-22"
+
+    def update(terms):
+        nonlocal d
+        d = flow.post(path, patch(terms, d["draft_token"]), method="PATCH")
+
+    for option in ("observation_shift", "lookback", "lockout"):
+        update({"float_leg": {option: 2}})
+        for route in ("preview", "commit"):
+            invalid_field(
+                flow.post(path + "/" + route, {"draft_token": d["draft_token"]}, 422),
+                "terms.float_leg." + option,
+            )
+        update({"float_leg": {option: 0}})
+    assert len(flow.post(path + "/preview")["payments"]) == 2
+    update({"float_leg": {"schedule": {"rule_key": None}}})
+    invalid_field(
+        flow.post(path + "/preview", status=422), "terms.float_leg.schedule.rule_key"
+    )
+    assert d["terms"]["float_leg"]["schedule"]["start"] == "2025-04-18"
+    update({"float_leg": {"schedule": {"rule_key": "SYN-365-P1"}, "lookback": None}})
+    update({"fixed_leg": None})
+    invalid_field(flow.post(path + "/preview", status=422), "terms.fixed_leg")
+    update({"fixed_leg": base["terms"]["fixed_leg"]})
+    assert len(flow.post(path + "/preview")["payments"]) == 2
+    update(None)
+    assert d["terms"] == {}
+
+
+@pytest.mark.parametrize("rate", ["-0.000", "+1E2"])
+def test_irs_preview_amount_representation(flow, setup, rate):
+    body = trade_input(setup)
+    body["notional"] = "365"
+    body["terms"]["fixed_leg"]["rate"] = rate
+    path, d = create_draft(flow, body)
+    preview = flow.post(path + "/preview")["payments"]
+    assert (
+        flow.post(path + "/commit", {"draft_token": d["draft_token"]})["payments"]
+        == preview
+    )

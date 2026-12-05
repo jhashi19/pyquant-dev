@@ -1,5 +1,5 @@
 import { Requirements } from "./Fixings";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   api,
   type Reply,
@@ -592,21 +592,33 @@ export function MarketDetail({ id }: { id: string }) {
   const [selected, setSelected] = useState<string[]>([]),
     [removed, setRemoved] = useState<string[]>([]),
     [selection, setKeys] = useState<string[] | null>(null),
-    [newCutoff, setNewCutoff] = useState(""),
+    [newCutoff, setNewCutoff] = useState(params.get("fixing_cutoff") || ""),
     [why, setWhy] = useState(""),
-    [report, setReport] = useState<Row | null>(null);
+    [preview, setPreview] = useState<{ cutoff: string; report: Row } | null>(
+      null,
+    );
   const ids = m?.components.map((c) => c.component_key) || [],
     keys = selection ?? ids;
   const cutoff = newCutoff || m?.fixing_cutoff || "";
+  const report = preview?.cutoff === cutoff ? preview.report : null;
   async function inspect(v: string) {
-    setReport(
-      await api("/fixing-requirements/preview", "POST", {
-        purpose: "BUILD",
-        market_id: id,
-        fixing_cutoff: v,
-      }),
-    );
+    const result = await api("/fixing-requirements/preview", "POST", {
+      purpose: "BUILD",
+      market_id: id,
+      fixing_cutoff: v,
+    });
+    setPreview({ cutoff: v, report: result });
   }
+
+  function selectCutoff(value: string) {
+    setNewCutoff(value);
+    void task.run(() => inspect(value));
+  }
+  useEffect(() => {
+    const initial = params.get("fixing_cutoff");
+    if (initial && location.hash === "#build")
+      void task.run(() => inspect(initial));
+  }, [id]);
 
   const enabled = (name: string) =>
     m?.actions.find((a) => a.name === name)?.enabled;
@@ -794,13 +806,16 @@ export function MarketDetail({ id }: { id: string }) {
                           .join("、")}
                       </p>
                     )}
-                    {m.missing_fixings.length > 0 && (
+                    {!report && m.missing_fixings.length > 0 && (
                       <Requirements
                         report={{
                           items: m.missing_fixings,
-                          missing_keys: m.missing_fixings.length,
+                          ...m.fixing_counts,
                         }}
-                        returnTo={path}
+                        returnTo={path + "#build"}
+                        onCutoff={
+                          m.state === "DRAFT" ? selectCutoff : undefined
+                        }
                       />
                     )}
                     {m.state === "DRAFT" && (
@@ -810,7 +825,7 @@ export function MarketDetail({ id }: { id: string }) {
                           value={cutoff}
                           onChange={(v) => {
                             setNewCutoff(v);
-                            setReport(null);
+                            setPreview(null);
                           }}
                         />
                         <button
@@ -822,11 +837,13 @@ export function MarketDetail({ id }: { id: string }) {
                         {report && (
                           <Requirements
                             report={report}
-                            returnTo={path}
-                            onCutoff={(v) => {
-                              setNewCutoff(v);
-                              void task.run(() => inspect(v));
-                            }}
+                            returnTo={
+                              path +
+                              "?fixing_cutoff=" +
+                              encodeURIComponent(cutoff) +
+                              "#build"
+                            }
+                            onCutoff={selectCutoff}
                           />
                         )}
                         <Field
@@ -842,7 +859,7 @@ export function MarketDetail({ id }: { id: string }) {
                                 fixing_cutoff: cutoff,
                                 reason: why,
                               });
-                              setReport(null);
+                              setPreview(null);
                             })
                           }
                         >
