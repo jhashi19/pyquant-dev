@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { Requirements } from "./Fixings";
+import { useEffect, useState } from "react";
 import type { operations } from "./api-schema";
 import {
   api,
@@ -39,20 +40,31 @@ const final = [
 ];
 
 export function PvForm() {
+  const [saved] = useState<Row>(() =>
+    q.get("resume") === "1"
+      ? JSON.parse(sessionStorage.getItem("pv-fixing-conditions") || "{}")
+      : {},
+  );
+  const [shown, setShown] = useState<{ key: string; report: Row } | null>(null);
+
   const trades = useLoad("/trades?version_state=COMMITTED&page_size=500"),
     settings = useLoad("/settings?state=PUBLISHED"),
     markets = useLoad("/markets?usable=true&page_size=500");
   const [selected, setSelected] = useState<string[]>(
-    q.get("trade_id") ? [q.get("trade_id")!] : [],
+    saved.trade_ids || (q.get("trade_id") ? [q.get("trade_id")!] : []),
   );
-  const [mode, setMode] = useState(q.get("market_id") ? "EXPLICIT" : "LATEST"),
-    [mid, setMid] = useState(q.get("market_id") || ""),
-    [rid, setRid] = useState("");
-  const [p, setP] = useState(""),
-    [ex, setEx] = useState(""),
-    [report, setReport] = useState(""),
-    [scope, setScope] = useState("");
-  const [date, setDate] = useState(localDate),
+  const [mode, setMode] = useState(
+      saved.market?.mode || (q.get("market_id") ? "EXPLICIT" : "LATEST"),
+    ),
+    [mid, setMid] = useState(
+      saved.market?.market_id || q.get("market_id") || "",
+    ),
+    [rid, setRid] = useState(saved.ref_id || "");
+  const [p, setP] = useState(saved.pricing_setting_id || ""),
+    [ex, setEx] = useState(saved.execution_setting_id || ""),
+    [report, setReport] = useState(saved.report_ccy || ""),
+    [scope, setScope] = useState(saved.market?.scope || "");
+  const [date, setDate] = useState(saved.valuation_date || localDate),
     [times, setTimes] = useState<Record<string, string>>(() => {
       const current = new Date().toISOString();
       return Object.fromEntries(
@@ -62,7 +74,7 @@ export function PvForm() {
           "market_cutoff",
           "fixing_cutoff",
           "ref_as_of",
-        ].map((k) => [k, current]),
+        ].map((k) => [k, saved[k] || current]),
       );
     });
   const refs = useLoad<Reply<"listRefSets">>(
@@ -104,27 +116,45 @@ export function PvForm() {
       "この日時に利用できた通貨やカレンダーの定義を選びます。",
     ],
   };
+  const input: operations["confirmPv"]["requestBody"]["content"]["application/json"] =
+    {
+      valuation_date: date,
+      trade_ids: selected,
+      trade_as_of: times.trade_as_of,
+      trade_record_cutoff: times.trade_record_cutoff,
+      market_cutoff: times.market_cutoff,
+      fixing_cutoff: times.fixing_cutoff,
+      ref_as_of: times.ref_as_of,
+      market:
+        mode === "LATEST"
+          ? { mode: "LATEST", scope: currentScope }
+          : { mode: "EXPLICIT", market_id: mid },
+      ref_id: rid || null,
+      pricing_setting_id: pricing,
+      execution_setting_id: execution,
+      report_ccy: report || null,
+    };
+  const conditionKey = JSON.stringify(input);
+  async function inspect(conditions = input) {
+    sessionStorage.setItem("pv-fixing-conditions", JSON.stringify(conditions));
+    const report = await api("/fixing-requirements/preview", "POST", {
+      purpose: "PV",
+      conditions,
+    });
+    setShown({ key: JSON.stringify(conditions), report });
+  }
+  useEffect(() => {
+    if (saved.trade_ids) void task.run(() => inspect(saved as typeof input));
+  }, [saved]);
   async function confirm() {
-    const input: operations["confirmPv"]["requestBody"]["content"]["application/json"] =
-      {
-        valuation_date: date,
-        trade_ids: selected,
-        trade_as_of: times.trade_as_of,
-        trade_record_cutoff: times.trade_record_cutoff,
-        market_cutoff: times.market_cutoff,
-        fixing_cutoff: times.fixing_cutoff,
-        ref_as_of: times.ref_as_of,
-        market:
-          mode === "LATEST"
-            ? { mode: "LATEST", scope: currentScope }
-            : { mode: "EXPLICIT", market_id: mid },
-        ref_id: rid || null,
-        pricing_setting_id: pricing,
-        execution_setting_id: execution,
-        report_ccy: report || null,
-      };
-    const r = await api<Reply<"confirmPv">>("/contexts/pv", "POST", input);
-    location.href = contexts + r.context_id;
+    sessionStorage.setItem("pv-fixing-conditions", conditionKey);
+    try {
+      const r = await api<Reply<"confirmPv">>("/contexts/pv", "POST", input);
+      location.href = contexts + r.context_id;
+    } catch (e) {
+      if ((e as ApiError).info?.code === "MISSING_FIXING") await inspect();
+      throw e;
+    }
   }
   return (
     <>
@@ -255,7 +285,23 @@ export function PvForm() {
             markets.error
           }
         />
+        {shown?.key === conditionKey && (
+          <Requirements
+            report={shown.report}
+            returnTo="/calculations/pv?resume=1"
+            onCutoff={(v) => {
+              setTimes({ ...times, fixing_cutoff: v });
+              void task.run(() => inspect({ ...input, fixing_cutoff: v }));
+            }}
+          />
+        )}
         <div className="actions">
+          <button
+            disabled={task.busy || !selected.length || !pricing || !execution}
+            onClick={() => task.run(() => inspect())}
+          >
+            必要な確定レートを照会
+          </button>
           <button
             className="primary"
             disabled={
@@ -295,6 +341,7 @@ async function submit(path: string, body: unknown, slot: string) {
 export function Context({ id }: { id: string }) {
   const { data: c, error } = useLoad<Reply<"getContext">>("/contexts/" + id),
     task = useTask();
+  const [details, setDetails] = useState<Row | null>(null);
   return (
     <>
       <header>
@@ -318,6 +365,12 @@ export function Context({ id }: { id: string }) {
                 "確定レート（Fixing）の集合",
                 <VersionLink kind="fixing" id={c.fixing_set_id} />,
               ],
+              ["評価用Fixing締切", dateTime(c.fixing_cutoff)],
+              [
+                "構築用Fixing集合",
+                <VersionLink kind="fixing" id={c.market_fixing_set_id} />,
+              ],
+              ["構築用Fixing締切", dateTime(c.market_fixing_cutoff)],
               ["確定レート（Fixing）の件数", c.fixing_count],
               [
                 "評価時参照データ版",
@@ -369,6 +422,21 @@ export function Context({ id }: { id: string }) {
             <summary>依頼時の条件</summary>
             <pre>{JSON.stringify(c.requested, null, 2)}</pre>
           </details>
+          <button
+            onClick={() =>
+              task.run(async () =>
+                setDetails(
+                  await api("/fixing-requirements/preview", "POST", {
+                    purpose: "CONTEXT",
+                    context_id: id,
+                  }),
+                ),
+              )
+            }
+          >
+            固定済みの観測内訳
+          </button>
+          {details && <Requirements report={details} />}
           {c.submitted_job_id ? (
             <a href={"/jobs/" + c.submitted_job_id}>受付済みジョブを開く</a>
           ) : (
@@ -406,7 +474,7 @@ export function JobList() {
         <div className="filter">
           <Field
             label="種別"
-            choices={["EVALUATION", "BUILD", "IMPORT"]}
+            choices={["EVALUATION", "BUILD", "IMPORT", "FIXING_IMPORT"]}
             choiceLabel={codeLabel}
             empty="すべての種別"
             value={kind}
@@ -775,6 +843,46 @@ export function Results({ id }: { id: string }) {
                   },
                 ]}
               />
+              {u.cashflows
+                .filter((c) => c.observations?.length)
+                .map((c) => (
+                  <div key={c.event_key + c.payment_no}>
+                    <h3>変動脚 第{c.period_no}期の観測</h3>
+                    <Grid
+                      items={c.observations || []}
+                      columns={[
+                        { key: "observation_date", label: "対象日" },
+                        { key: "from_date", label: "適用開始" },
+                        { key: "to_date", label: "適用終了" },
+                        { key: "days", label: "暦日数" },
+                        { key: "rate", label: "年率（小数）" },
+                        {
+                          key: "status",
+                          label: "使用した入力",
+                          render: (o) =>
+                            o.fixing_version_id ? (
+                              <a
+                                href={"/fixing-versions/" + o.fixing_version_id}
+                              >
+                                使用した実績版
+                              </a>
+                            ) : (
+                              <a
+                                href={
+                                  "/markets/" +
+                                  job.data?.market_id +
+                                  "#artifact-" +
+                                  o.forecast_artifact_id
+                                }
+                              >
+                                使用した予測曲線
+                              </a>
+                            ),
+                        },
+                      ]}
+                    />
+                  </div>
+                ))}
             </section>
           ))}
         </>

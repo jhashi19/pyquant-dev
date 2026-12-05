@@ -1,18 +1,22 @@
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from math import fsum
 from typing import Annotated, Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Header, Request
 from fastapi.responses import JSONResponse
 from pydantic import AwareDatetime, BaseModel, Field
 
+from . import requirements as req
 from .contracts import (
     ContextDetail,
     JobDetail,
     JobReceipt,
     PvResults,
     RequiredReason,
+    RequirementReport,
+    fixing_error_responses,
     submission_responses,
 )
 from .db import (
@@ -30,6 +34,7 @@ from .db import (
     session,
     write,
 )
+from .markets import artifacts, build_report
 from .reference import setting
 from .version import live_versions, unique_logic
 
@@ -71,7 +76,7 @@ class Cancel(BaseModel):
 def context_detail(c, id):
     ctx = one(
         c,
-        """SELECT c.*,m.build_setting_id,m.stopped_at,
+        """SELECT c.*,m.build_setting_id,m.stopped_at,m.fixing_set_id AS market_fixing_set_id,m.fixing_cutoff AS market_fixing_cutoff,
             (SELECT count(*) FROM fixing_member f WHERE f.fixing_set_id=c.fixing_set_id) AS fixing_count
             FROM context c JOIN market m USING(market_id) WHERE context_id=%s""",
         (id,),
@@ -92,116 +97,215 @@ def context_detail(c, id):
     }
 
 
-@router.post("/contexts/pv", operation_id="confirmPv", response_model=ContextDetail)
+def resolve_inputs(c, body):
+    selected = body.market
+    if (selected.mode == "LATEST" and not selected.scope) or (
+        selected.mode == "EXPLICIT" and not selected.market_id
+    ):
+        raise Problem(
+            "INVALID_MARKET_SELECTION",
+            "マーケットデータの範囲または明示版を指定してください",
+        )
+    if selected.mode == "EXPLICIT":
+        m = c.execute(
+            """SELECT * FROM market WHERE market_id=%s AND state='LOCKED'
+            AND stopped_at IS NULL AND market_date<=%s""",
+            (selected.market_id, body.valuation_date),
+        ).fetchone()
+    else:
+        m = c.execute(
+            """SELECT m.* FROM market m JOIN LATERAL (
+            SELECT max(q.observed_at) observed FROM market_quote mq JOIN quote_version q USING(quote_version_id)
+            WHERE mq.market_id=m.market_id) mo ON true
+            WHERE m.state='LOCKED' AND m.stopped_at IS NULL AND m.market_date<=%s AND m.scope=%s
+              AND m.locked_at<=%s AND mo.observed<=%s
+            ORDER BY m.market_date DESC,mo.observed DESC,m.locked_at DESC,m.market_id DESC LIMIT 1""",
+            (
+                body.valuation_date,
+                selected.scope,
+                body.market_cutoff,
+                body.market_cutoff,
+            ),
+        ).fetchone()
+    if not m:
+        raise Problem(
+            "NO_ELIGIBLE_MARKET",
+            "条件に合うロック済みマーケットデータがありません",
+            field="market",
+        )
+    ref = c.execute(
+        """SELECT * FROM reference_set WHERE state='PUBLISHED' AND set_key='STANDARD' AND published_at<=%s AND valid_from<=%s
+      AND (valid_to IS NULL OR valid_to>%s) AND ref_id=coalesce(%s,ref_id) ORDER BY published_at DESC,version_no DESC LIMIT 1""",
+        (body.ref_as_of, body.ref_as_of, body.ref_as_of, body.ref_id),
+    ).fetchone()
+    if not ref or {"scope": m["scope"]} not in ref["rules"]["scopes"]:
+        raise Problem(
+            "INVALID_REFERENCE",
+            "基準時点の公開参照データ版を確認してください",
+            field="ref_id",
+        )
+    pricing = setting(c, body.pricing_setting_id, "PRICING")
+    execution = setting(c, body.execution_setting_id, "EXECUTION")
+    build = setting(c, m["build_setting_id"])["rules"]
+    if body.report_ccy not in (None, "JPY"):
+        raise Problem("INVALID_REPORT_CCY", "段階1はJPYに対応します")
+    members = []
+    for tid in sorted(set(body.trade_ids)):
+        t = c.execute(
+            "SELECT * FROM trade_terms_at(%s,%s,%s)",
+            (body.trade_as_of, body.trade_record_cutoff, tid),
+        ).fetchone()
+        if not t:
+            raise Problem(
+                "NO_ELIGIBLE_TRADE",
+                "指定時点にコミット済みの取引版がありません",
+                field="trade_ids",
+            )
+        is_irs = t["product"] == "IRS"
+        if pricing["rules"]["model"] != (
+            "OVERNIGHT_IRS" if is_irs else "DISCOUNT_BOND_Z"
+        ):
+            raise Problem("INVALID_SETTING", "商品の価格計算設定を指定してください")
+        if is_irs and (
+            execution["rules"].get("format_version") != 2
+            or t["ref_id"] != ref["ref_id"]
+            or pricing["ref_id"] != ref["ref_id"]
+            or execution["ref_id"] != ref["ref_id"]
+        ):
+            raise Problem(
+                "INVALID_SETTING", "IRSの参照版に対応する設定を指定してください"
+            )
+        dates = {
+            r["event_key"]: r["payment_date"]
+            for r in rows(
+                c,
+                "SELECT event_key,max(payment_date) AS payment_date FROM payment WHERE trade_version_id=%s GROUP BY event_key",
+                (t["trade_version_id"],),
+            )
+        }
+        if (
+            (
+                not is_irs
+                and (
+                    dates["BUY_SETTLE"] > body.valuation_date
+                    or t["issuer_key"] != build.get("issuer_key")
+                )
+            )
+            or (t["cf_ccy"], t["collateral_ccy"])
+            != (build["cf_ccy"], build["collateral_ccy"])
+            or (
+                max(dates.values()) > body.valuation_date
+                and m["market_date"] != body.valuation_date
+            )
+        ):
+            raise Problem(
+                "INCOMPATIBLE_MARKET",
+                "受渡日・発行体・担保・カーブ原点を確認してください",
+            )
+        members.append(t)
+    return m, ref, members
+
+
+def pv_report(c, members, body):
+    return req.requirements(
+        c,
+        req.trade_uses(
+            c, [t["trade_version_id"] for t in members], body.valuation_date
+        ),
+        body.fixing_cutoff,
+    )
+
+
+class PvPreview(BaseModel):
+    purpose: Literal["PV"]
+    conditions: PvInput
+
+
+class BuildPreview(BaseModel):
+    purpose: Literal["BUILD"]
+    market_id: UUID
+    fixing_cutoff: AwareDatetime
+
+
+class ContextPreview(BaseModel):
+    purpose: Literal["CONTEXT"]
+    context_id: UUID
+
+
+class ScenarioPreview(BaseModel):
+    purpose: Literal["WHAT_IF"]
+    source_context_id: UUID
+    valuation_date: date
+
+
+@router.post(
+    "/fixing-requirements/preview",
+    operation_id="previewFixingRequirements",
+    response_model=RequirementReport,
+    responses=fixing_error_responses,
+    response_model_exclude_unset=True,
+)
+def preview_requirements(
+    body: PvPreview | BuildPreview | ContextPreview | ScenarioPreview,
+):
+    with session() as c:
+        c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        if isinstance(body, PvPreview):
+            _, _, members = resolve_inputs(c, body.conditions)
+            return pv_report(c, members, body.conditions)
+        if isinstance(body, BuildPreview):
+            m = one(c, "SELECT * FROM market WHERE market_id=%s", (body.market_id,))
+            return build_report(c, m, body.fixing_cutoff)
+        scenario = isinstance(body, ScenarioPreview)
+        ctx = context_detail(c, body.source_context_id if scenario else body.context_id)
+        valuation = body.valuation_date if scenario else ctx["valuation_date"]
+        if valuation < ctx["valuation_date"]:
+            raise Problem(
+                "INVALID_VALUATION_DATE",
+                "元の評価日以降を指定してください",
+                field="valuation_date",
+            )
+        before = None
+        if valuation > ctx["valuation_date"]:
+            before = datetime.combine(
+                valuation + timedelta(days=1), time.min, ZoneInfo("Asia/Tokyo")
+            )
+        return req.requirements(
+            c,
+            req.trade_uses(
+                c, [t["trade_version_id"] for t in ctx["members"]], valuation
+            ),
+            ctx["fixing_cutoff"],
+            req.snapshot(c, ctx["fixing_set_id"]),
+            False,
+            before=before,
+        )
+
+
+@router.post(
+    "/contexts/pv",
+    operation_id="confirmPv",
+    response_model=ContextDetail,
+    responses=fixing_error_responses,
+)
 def confirm(request: Request, body: PvInput):
     def resolve(c):
         c.execute(
-            "LOCK TABLE trade_version,market,worker_runtime,setting,reference_set IN SHARE MODE"
+            "LOCK TABLE trade_version,market,worker_runtime,setting,reference_set,fixing_version IN SHARE MODE"
         )
-        selected = body.market
-        if (selected.mode == "LATEST" and not selected.scope) or (
-            selected.mode == "EXPLICIT" and not selected.market_id
-        ):
+        m, ref, members = resolve_inputs(c, body)
+        report = pv_report(c, members, body)
+        req.require_complete(report)
+        if any(
+            r["status"] == "FORECAST" for r in report["items"]
+        ) and "SYN_ON_FORECAST" not in artifacts(c, m["market_id"]):
             raise Problem(
-                "INVALID_MARKET_SELECTION",
-                "マーケットデータの範囲または明示版を指定してください",
+                "MISSING_CURVE",
+                "翌日物指数の予測曲線が不足しています",
+                issue_details={"index_id": "SYN-ON", "tenor": "ON"},
             )
-        if selected.mode == "EXPLICIT":
-            m = c.execute(
-                """SELECT * FROM market WHERE market_id=%s AND state='LOCKED'
-                AND stopped_at IS NULL AND market_date<=%s""",
-                (selected.market_id, body.valuation_date),
-            ).fetchone()
-        else:
-            m = c.execute(
-                """SELECT m.* FROM market m JOIN LATERAL (
-                SELECT max(q.observed_at) observed FROM market_quote mq JOIN quote_version q USING(quote_version_id)
-                WHERE mq.market_id=m.market_id) mo ON true
-                WHERE m.state='LOCKED' AND m.stopped_at IS NULL AND m.market_date<=%s AND m.scope=%s
-                  AND m.locked_at<=%s AND mo.observed<=%s
-                ORDER BY m.market_date DESC,mo.observed DESC,m.locked_at DESC,m.market_id DESC LIMIT 1""",
-                (
-                    body.valuation_date,
-                    selected.scope,
-                    body.market_cutoff,
-                    body.market_cutoff,
-                ),
-            ).fetchone()
-        if not m:
-            raise Problem(
-                "NO_ELIGIBLE_MARKET",
-                "条件に合うロック済みマーケットデータがありません",
-                field="market",
-            )
-        ref = c.execute(
-            """SELECT * FROM reference_set WHERE state='PUBLISHED' AND set_key='STANDARD' AND published_at<=%s AND valid_from<=%s
-          AND (valid_to IS NULL OR valid_to>%s) AND ref_id=coalesce(%s,ref_id) ORDER BY published_at DESC,version_no DESC LIMIT 1""",
-            (body.ref_as_of, body.ref_as_of, body.ref_as_of, body.ref_id),
-        ).fetchone()
-        if not ref or {"scope": m["scope"]} not in ref["rules"]["scopes"]:
-            raise Problem(
-                "INVALID_REFERENCE",
-                "基準時点の公開参照データ版を確認してください",
-                field="ref_id",
-            )
-        for sid, kind in [
-            (body.pricing_setting_id, "PRICING"),
-            (body.execution_setting_id, "EXECUTION"),
-        ]:
-            config = setting(c, sid, kind)
-            if kind == "PRICING" and config["rules"]["model"] != "DISCOUNT_BOND_Z":
-                raise Problem(
-                    "INVALID_SETTING",
-                    "割引債PVに対応する価格計算設定を指定してください",
-                )
-        if body.report_ccy not in (None, "JPY"):
-            raise Problem("INVALID_REPORT_CCY", "段階1はJPYに対応します")
-        members = []
-        for tid in sorted(set(body.trade_ids)):
-            t = c.execute(
-                "SELECT * FROM trade_terms_at(%s,%s,%s)",
-                (body.trade_as_of, body.trade_record_cutoff, tid),
-            ).fetchone()
-            if not t:
-                raise Problem(
-                    "NO_ELIGIBLE_TRADE",
-                    "指定時点にコミット済みの取引版がありません",
-                    field="trade_ids",
-                )
-            if t["product"] != "DISCOUNT_BOND":
-                raise Problem(
-                    "UNSUPPORTED_PRODUCT", "この評価ワーカーは割引債に対応しています"
-                )
-            dates = {
-                r["event_key"]: r["payment_date"]
-                for r in rows(
-                    c,
-                    "SELECT event_key,payment_date FROM payment WHERE trade_version_id=%s",
-                    (t["trade_version_id"],),
-                )
-            }
-            build = setting(c, m["build_setting_id"])["rules"]
-            if (
-                dates["BUY_SETTLE"] > body.valuation_date
-                or t["issuer_key"] != build["issuer_key"]
-                or (t["cf_ccy"], t["collateral_ccy"])
-                != (build["cf_ccy"], build["collateral_ccy"])
-                or (
-                    dates["REDEEM"] > body.valuation_date
-                    and m["market_date"] != body.valuation_date
-                )
-            ):
-                raise Problem(
-                    "INCOMPATIBLE_MARKET",
-                    "受渡日・発行体・担保・カーブ原点を確認してください",
-                )
-            members.append(t)
         logic = unique_logic(c, "EVAL")
-        fixing = one(
-            c,
-            "INSERT INTO fixing_set(cutoff) VALUES (%s) RETURNING fixing_set_id",
-            (body.fixing_cutoff,),
-        )
+        fixing_id = req.freeze(c, report)
         id = one(
             c,
             """INSERT INTO context(market_id,fixing_set_id,ref_id,pricing_setting_id,execution_setting_id,eval_logic_id,
@@ -209,7 +313,7 @@ def confirm(request: Request, body: PvInput):
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING context_id""",
             (
                 m["market_id"],
-                fixing["fixing_set_id"],
+                fixing_id,
                 ref["ref_id"],
                 body.pricing_setting_id,
                 body.execution_setting_id,
@@ -446,23 +550,45 @@ def results(job_id: UUID):
             kind = "UNIT_ERRORS"
         items = rows(
             c,
-            "SELECT * FROM unit_result WHERE job_id=%s AND attempt_id=%s ORDER BY trade_id",
+            "SELECT u.*,tv.product FROM unit_result u JOIN trade_version tv USING(trade_version_id,trade_id) WHERE job_id=%s AND attempt_id=%s ORDER BY trade_id",
             (job_id, attempt),
         )
         for r in items:
             r["cashflows"] = rows(
                 c,
-                "SELECT *,result_ccy AS ccy FROM pv_cf WHERE job_id=%s AND attempt_id=%s AND trade_id=%s AND result_ccy=%s",
+                """SELECT cf.*,result_ccy AS ccy,p.leg,p.period_no FROM pv_cf cf JOIN payment p USING(trade_version_id,event_key,payment_no)
+                WHERE job_id=%s AND attempt_id=%s AND trade_id=%s AND result_ccy=%s ORDER BY cf.payment_date,event_key,payment_no""",
                 (job_id, attempt, r["trade_id"], r["result_ccy"]),
             )
+            for cf in r["cashflows"]:
+                if cf["leg"] == "FLOAT":
+                    cf["observations"] = rows(
+                        c,
+                        """SELECT o.index_id,'ON' AS tenor,o.observation_date,o.next_business_date,o.due_at,
+                       o.applied_from AS from_date,o.applied_to AS to_date,o.applied_to-o.applied_from AS days,
+                       p.rate,p.fixing_version_id,p.forecast_artifact_id,a.build_attempt_id,
+                       CASE WHEN p.fixing_version_id IS NULL THEN 'FORECAST' ELSE 'ACTUAL' END AS status
+                       FROM pv_observation p JOIN irs_observation o USING(trade_version_id,period_no,observation_no)
+                       LEFT JOIN artifact a ON a.artifact_id=p.forecast_artifact_id
+                       WHERE job_id=%s AND attempt_id=%s AND trade_id=%s AND result_ccy=%s AND event_key=%s AND payment_no=%s
+                       ORDER BY observation_no""",
+                        (
+                            job_id,
+                            attempt,
+                            r["trade_id"],
+                            r["result_ccy"],
+                            cf["event_key"],
+                            cf["payment_no"],
+                        ),
+                    )
             r["bond_price"] = (
                 {k: r[k] for k in ("settlement_date", "clean", "dirty", "accrued")}
                 | {"unit": "PER_100"}
-                if r["pv"] is not None
+                if r["pv"] is not None and r["product"] == "DISCOUNT_BOND"
                 else None
             )
             r["status"] = "SUCCESS" if r["pv"] is not None else "FAILED"
-            r["model"] = "DISCOUNT_BOND_Z"
+            r["model"] = "OVERNIGHT_IRS" if r["product"] == "IRS" else "DISCOUNT_BOND_Z"
             r["collateral_ccy"] = one(
                 c,
                 "SELECT collateral_ccy FROM context_member WHERE context_id=%s AND trade_id=%s",

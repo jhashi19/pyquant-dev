@@ -1,12 +1,13 @@
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, Request
 from psycopg import sql
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from . import irs
 from .contracts import RequiredReason, TradeVersion
 from .db import (
     Problem,
@@ -59,7 +60,26 @@ class NewTrade(Terms):
     product: PRODUCT
 
 
+class NewIrs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    product: Literal["IRS"]
+    trade_date: date | None = None
+    effective_from: AwareDatetime | None = None
+    ref_id: UUID | None = None
+    book_key: str | None = None
+    cf_ccy: str | None = None
+    collateral_ccy: str | None = None
+    notional: Decimal | None = None
+    terms: irs.IrsInput = Field(default_factory=irs.IrsInput)
+
+    @field_validator("notional", mode="before")
+    @classmethod
+    def decimal_string(cls, value):
+        return Terms.decimal_string(value)
+
+
 class EditTrade(Terms):
+    terms: irs.IrsInput | None = None
     draft_token: UUID
 
 
@@ -84,6 +104,21 @@ def trade_detail(c, id, vid, lock=False):
         "SELECT * FROM payment WHERE trade_version_id=%s ORDER BY payment_date,event_key",
         (vid,),
     )
+    if trade["product"] == "IRS":
+        trade["terms"] = irs.terms_detail(c, vid)
+        for p in trade["payments"]:
+            period = one(
+                c,
+                "SELECT start_date,end_date FROM irs_period WHERE trade_version_id=%s AND leg=%s AND period_no=%s",
+                (vid, p["leg"], p["period_no"]),
+            )
+            p.update(period)
+            p["formula"] = irs.FLOAT_FORMULA if p["leg"] == "FLOAT" else None
+            p["observations"] = rows(
+                c,
+                "SELECT * FROM irs_observation WHERE trade_version_id=%s AND leg=%s AND period_no=%s ORDER BY observation_no",
+                (vid, p["leg"], p["period_no"]),
+            )
     trade["history"] = history(c, vid)
     trade["job_ids"] = [
         x["job_id"]
@@ -118,6 +153,8 @@ def draft(c, id, vid, token=None):
 
 
 def contract(c, t):
+    if t["product"] == "IRS":
+        return irs.contract(c, t)
     for key in Terms.model_fields:
         if key != "csa_id" and t[key] is None:
             raise Problem("INVALID_FIELD", f"{key} を入力してください", field=key)
@@ -164,9 +201,12 @@ def contract(c, t):
 @router.post(
     "/trades", operation_id="createTrade", response_model=TradeVersion, status_code=201
 )
-def create_trade(request: Request, body: NewTrade):
+def create_trade(
+    request: Request, body: Annotated[NewTrade | NewIrs, Body(discriminator="product")]
+):
     def create(c):
         values = body.model_dump()
+        terms = values.pop("terms", None)
         cols = sql.SQL(",").join(map(sql.Identifier, values))
         slots = sql.SQL(",").join(sql.Placeholder() for _ in values)
         t = one(
@@ -176,6 +216,8 @@ def create_trade(request: Request, body: NewTrade):
             ),
             tuple(values.values()),
         )
+        if terms is not None:
+            irs.save_input(c, t["trade_version_id"], terms)
         audit(c, t["trade_version_id"], "DRAFT")
         return trade_detail(c, t["trade_id"], t["trade_version_id"])
 
@@ -194,8 +236,15 @@ def get_trade(trade_id: UUID, version_id: UUID):
 @router.patch(PATH, operation_id="updateTradeDraft", response_model=TradeVersion)
 def edit_trade(request: Request, trade_id: UUID, version_id: UUID, body: EditTrade):
     def edit(c):
-        draft(c, trade_id, version_id, body.draft_token)
+        t = draft(c, trade_id, version_id, body.draft_token)
         fields = body.model_dump(exclude_unset=True, exclude={"draft_token"})
+        if "terms" in fields:
+            if t["product"] != "IRS":
+                irs.invalid("terms")
+            irs.save_input(c, version_id, fields.pop("terms"))
+        if t["product"] == "IRS":
+            for key in fields.keys() - NewIrs.model_fields.keys():
+                irs.invalid(key)
         setters = [sql.SQL("{}=%s").format(sql.Identifier(key)) for key in fields]
         setters.append(sql.SQL("draft_token=gen_random_uuid()"))
         c.execute(
@@ -230,9 +279,12 @@ def finish(c, id, vid, body, commit):
         else require_reason(body.reason)
     )
     if commit:
-        for p in contract(c, t):
+        payments = contract(c, t)
+        if t["product"] == "IRS":
+            irs.store_schedule(c, t, payments)
+        for p in payments:
             c.execute(
-                """INSERT INTO payment VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                """INSERT INTO payment VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     vid,
                     *[
@@ -246,6 +298,8 @@ def finish(c, id, vid, body, commit):
                             "amount",
                         )
                     ],
+                    p.get("leg"),
+                    p.get("period_no"),
                 ),
             )
         c.execute(

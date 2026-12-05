@@ -1,3 +1,4 @@
+import { Requirements } from "./Fixings";
 import { useState } from "react";
 import {
   api,
@@ -26,7 +27,7 @@ import {
 
 const base = "/markets";
 const imports = base + "/imports";
-const ids = ["JPY_DISCOUNT", "ISSUER_Z"];
+
 const inputTime = localDate + "T15:00:00+09:00";
 const pending = (r: Row) => ["QUEUED", "RUNNING"].includes(r.status);
 const refName = (r: Row) => r.set_key + " v" + r.version_no;
@@ -402,7 +403,9 @@ export function NewMarket() {
   const choices =
       settings.data?.items.filter((s: Row) => s.ref_id === ref?.ref_id) || [],
     build = choices.find((s: Row) => s.setting_id === sid) || choices[0];
-  const scopes = ref?.rules.scopes.map((r: Row) => r.scope) || [],
+  const scopes = build?.rules?.scope
+      ? [build.rules.scope]
+      : ref?.rules.scopes.map((r: Row) => r.scope) || [],
     currentScope = scopes.includes(scope) ? scope : scopes[0] || "";
   const task = useTask();
   async function create(reason: string) {
@@ -588,7 +591,23 @@ export function MarketDetail({ id }: { id: string }) {
     [succ, setSucc] = useState("");
   const [selected, setSelected] = useState<string[]>([]),
     [removed, setRemoved] = useState<string[]>([]),
-    [keys, setKeys] = useState(ids);
+    [selection, setKeys] = useState<string[] | null>(null),
+    [newCutoff, setNewCutoff] = useState(""),
+    [why, setWhy] = useState(""),
+    [report, setReport] = useState<Row | null>(null);
+  const ids = m?.components.map((c) => c.component_key) || [],
+    keys = selection ?? ids;
+  const cutoff = newCutoff || m?.fixing_cutoff || "";
+  async function inspect(v: string) {
+    setReport(
+      await api("/fixing-requirements/preview", "POST", {
+        purpose: "BUILD",
+        market_id: id,
+        fixing_cutoff: v,
+      }),
+    );
+  }
+
   const enabled = (name: string) =>
     m?.actions.find((a) => a.name === name)?.enabled;
   async function act(route: string, payload: Row = {}, method = "POST") {
@@ -758,6 +777,81 @@ export function MarketDetail({ id }: { id: string }) {
             )}
             {tab === "構築" && (
               <>
+                {m.scope === "JPY_IRS_SYN" && (
+                  <section>
+                    <h2>構築用の確定レート</h2>
+                    <p>
+                      締切 {dateTime(m.fixing_cutoff)}　
+                      <VersionLink kind="fixing" id={m.fixing_set_id}>
+                        採用済みの集合
+                      </VersionLink>
+                    </p>
+                    {!!m.refresh_required_components.length && (
+                      <p>
+                        集合の再解決が必要　
+                        {m.refresh_required_components
+                          .map(codeLabel)
+                          .join("、")}
+                      </p>
+                    )}
+                    {m.missing_fixings.length > 0 && (
+                      <Requirements
+                        report={{
+                          items: m.missing_fixings,
+                          missing_keys: m.missing_fixings.length,
+                        }}
+                        returnTo={path}
+                      />
+                    )}
+                    {m.state === "DRAFT" && (
+                      <>
+                        <Field
+                          label="構築用Fixingの新しい締切"
+                          value={cutoff}
+                          onChange={(v) => {
+                            setNewCutoff(v);
+                            setReport(null);
+                          }}
+                        />
+                        <button
+                          disabled={task.busy}
+                          onClick={() => task.run(() => inspect(cutoff))}
+                        >
+                          構築用の観測を照会
+                        </button>
+                        {report && (
+                          <Requirements
+                            report={report}
+                            returnTo={path}
+                            onCutoff={(v) => {
+                              setNewCutoff(v);
+                              void task.run(() => inspect(v));
+                            }}
+                          />
+                        )}
+                        <Field
+                          label="集合更新の理由"
+                          value={why}
+                          onChange={setWhy}
+                        />
+                        <button
+                          disabled={task.busy}
+                          onClick={() =>
+                            task.run(async () => {
+                              await act("fixing-set", {
+                                fixing_cutoff: cutoff,
+                                reason: why,
+                              });
+                              setReport(null);
+                            })
+                          }
+                        >
+                          構築用集合を更新
+                        </button>
+                      </>
+                    )}
+                  </section>
+                )}
                 <h2>構築物</h2>
                 <ComponentTable m={m} />
                 <div className="actions">
@@ -876,6 +970,19 @@ export function MarketDetail({ id }: { id: string }) {
                     {h.event === "BUILD_FAILED"
                       ? reasonText(h.reason)
                       : h.reason}
+                  </p>
+                ))}
+                {m.fixing_revisions.map((change) => (
+                  <p key={change.revision}>
+                    改訂 {change.revision}　
+                    <VersionLink kind="fixing" id={change.old_set_id}>
+                      {dateTime(change.old_cutoff)} の旧集合
+                    </VersionLink>{" "}
+                    →{" "}
+                    <VersionLink kind="fixing" id={change.new_set_id}>
+                      {dateTime(change.new_cutoff)} の新集合
+                    </VersionLink>
+                    　{change.reason}
                   </p>
                 ))}
                 <h2>利用ジョブ</h2>

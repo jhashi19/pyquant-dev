@@ -7,7 +7,8 @@ from fastapi import APIRouter, Request
 from psycopg import sql
 from pydantic import AwareDatetime, BaseModel, Field
 
-from .contracts import MarketDetail, RequiredReason
+from . import requirements as req
+from .contracts import MarketDetail, RequiredReason, fixing_error_responses
 from .db import (
     Problem,
     action,
@@ -22,6 +23,7 @@ from .db import (
     session,
     write,
 )
+from .irs_curves import reprice
 from .reference import get_ref, setting
 from .valuation import adjust, day, discount
 from .version import unique_logic
@@ -58,7 +60,9 @@ class Replacement(Change):
 
 
 class BuildInput(Revision):
-    component_keys: list[Literal["JPY_DISCOUNT", "ISSUER_Z"]] = Field(min_length=1)
+    component_keys: list[Literal["JPY_DISCOUNT", "ISSUER_Z", "SYN_ON_FORECAST"]] = (
+        Field(min_length=1)
+    )
 
 
 class Lock(Revision):
@@ -113,12 +117,42 @@ def qa_check_accepted(check):
     )
 
 
+def build_report(c, m, cutoff, *, frozen=False, selected=None, hints=True):
+    rules = setting(c, m["build_setting_id"])["rules"]
+    ref = get_ref(c, m["ref_id"])
+    quotes = {q["quote_key"]: q for q in picks(c, m["market_id"])}
+    return req.requirements(
+        c,
+        req.build_uses(rules, ref, quotes, selected),
+        cutoff,
+        req.snapshot(c, m["fixing_set_id"]) if frozen else None,
+        hints,
+    )
+
+
+def required_by_component(report):
+    result = {}
+    for r in report["items"]:
+        if r["status"] != "FORECAST":
+            for u in r["uses"]:
+                result.setdefault(u["component_key"], set()).add(
+                    (
+                        r["index_id"],
+                        r["tenor"],
+                        r["observation_date"],
+                        r["fixing_version_id"],
+                    )
+                )
+    return result
+
+
 def detail(c, id):
     m = one(c, "SELECT * FROM market WHERE market_id=%s", (id,))
     quotes = picks(c, id)
     built = artifacts(c, id)
     components = []
-    for key in COMPONENTS:
+    rules = setting(c, m["build_setting_id"])["rules"]
+    for key in rules.get("components", COMPONENTS):
         a = built.get(key)
         if not a:
             components.append(
@@ -189,6 +223,20 @@ def detail(c, id):
     return encoded(
         {
             **m,
+            "missing_fixings": [
+                r
+                for r in build_report(
+                    c, m, m["fixing_cutoff"], frozen=True, hints=m["state"] == "DRAFT"
+                )["items"]
+                if r["status"] == "MISSING"
+            ],
+            "fixing_revisions": rows(
+                c,
+                """SELECT r.*,o.cutoff old_cutoff,n.cutoff new_cutoff FROM market_fixing_revision r
+                     JOIN fixing_set o ON o.fixing_set_id=old_set_id JOIN fixing_set n ON n.fixing_set_id=new_set_id
+                     WHERE market_id=%s ORDER BY revision""",
+                (id,),
+            ),
             "components": components,
             "quotes": quotes,
             "qa_runs": qa,
@@ -268,14 +316,10 @@ def create_market(request: Request, body: NewMarket):
     def create(c):
         ref = get_ref(c, body.ref_id)
         b = setting(c, body.build_setting_id, "BUILD")
-        if b["rules"].get("format_version") == 2:
-            raise Problem(
-                "INVALID_SETTING",
-                "この構築ワーカーは割引債用の構築設定に対応しています",
-            )
         if (
             ref["state"] != "PUBLISHED"
             or {"scope": body.scope} not in ref["scopes"]
+            or ("scope" in b["rules"] and b["rules"]["scope"] != body.scope)
             or b["ref_id"] != body.ref_id
         ):
             raise Problem(
@@ -283,11 +327,12 @@ def create_market(request: Request, body: NewMarket):
                 "参照データ版・構築設定・マーケットデータの対象範囲を確認してください",
             )
         logic = unique_logic(c, "BUILD")
-        fixing = one(
-            c,
-            "INSERT INTO fixing_set(cutoff) VALUES (%s) RETURNING fixing_set_id",
-            (body.fixing_cutoff,),
+        c.execute("LOCK TABLE fixing_version IN SHARE MODE")
+        chosen = choose(c, body.model_dump(), body.decision_ids)
+        report = req.requirements(
+            c, req.build_uses(b["rules"], ref, chosen), body.fixing_cutoff
         )
+        fixing_id = req.freeze(c, report)
         m = one(
             c,
             """INSERT INTO market(scope,market_date,ref_id,build_setting_id,build_logic_id,fixing_set_id,observation_cutoff,fixing_cutoff,state)
@@ -298,12 +343,12 @@ def create_market(request: Request, body: NewMarket):
                 body.ref_id,
                 body.build_setting_id,
                 logic,
-                fixing["fixing_set_id"],
+                fixing_id,
                 body.observation_cutoff,
                 body.fixing_cutoff,
             ),
         )
-        put_quotes(c, m["market_id"], choose(c, m, body.decision_ids))
+        put_quotes(c, m["market_id"], chosen)
         audit(c, m["market_id"], "DRAFT", body.reason.strip())
         return detail(c, m["market_id"])
 
@@ -341,6 +386,7 @@ def list_markets(
 @router.get(PATH, operation_id="getMarket", response_model=MarketDetail)
 def get_market(market_id: UUID):
     with session() as c:
+        c.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         return detail(c, market_id)
 
 
@@ -354,6 +400,8 @@ def replace(request: Request, market_id: UUID, body: Replacement):
         chosen = choose(c, m, body.replace_decision_ids)
         if set(body.remove_quote_keys) & chosen.keys():
             raise Problem("DUPLICATE_KEY", "同じキーの追加・削除があります")
+        c.execute("LOCK TABLE fixing_version IN SHARE MODE")
+        old_requirements = required_by_component(build_report(c, m, m["fixing_cutoff"]))
         before = {q["quote_key"]: q["quote_version_id"] for q in picks(c, market_id)}
         c.execute(
             "DELETE FROM market_quote WHERE market_id=%s AND quote_key=ANY(%s)",
@@ -363,18 +411,28 @@ def replace(request: Request, market_id: UUID, body: Replacement):
         changed = set(body.remove_quote_keys) | {
             k for k, q in chosen.items() if before.get(k) != q["quote_version_id"]
         }
-        invalid = [
-            k
-            for k, q in COMPONENTS.items()
-            if q in changed or COMPONENTS[BASE] in changed
-        ]
+        rules = setting(c, m["build_setting_id"])["rules"]
+        specs = rules.get("components")
+        invalid = (
+            [k for k, spec in specs.items() if changed & spec["quotes"].keys()]
+            if specs
+            else [
+                k
+                for k, q in COMPONENTS.items()
+                if q in changed or COMPONENTS[BASE] in changed
+            ]
+        )
+        after = required_by_component(build_report(c, m, m["fixing_cutoff"]))
+        dirty = set(m["refresh_required_components"]) | {
+            k for k in invalid if old_requirements.get(k) != after.get(k)
+        }
         c.execute(
             "DELETE FROM market_component WHERE market_id=%s AND component_key=ANY(%s)",
             (market_id, invalid),
         )
         c.execute(
-            "UPDATE market SET revision=revision+1,qa_id=NULL WHERE market_id=%s",
-            (market_id,),
+            "UPDATE market SET revision=revision+1,qa_id=NULL,refresh_required_components=%s WHERE market_id=%s",
+            (sorted(dirty), market_id),
         )
         audit(c, market_id, "QUOTES_REPLACED", why)
         return detail(c, market_id)
@@ -382,7 +440,66 @@ def replace(request: Request, market_id: UUID, body: Replacement):
     return write(request, body, 200, save)
 
 
-@router.post(PATH + "/builds", operation_id="startBuild", status_code=202)
+class FixingRevision(Revision):
+    fixing_cutoff: AwareDatetime
+    reason: str = ""
+
+
+@router.post(
+    PATH + "/fixing-set",
+    operation_id="resolveBuildFixings",
+    responses=fixing_error_responses,
+    response_model=MarketDetail,
+)
+def resolve_fixings(request: Request, market_id: UUID, body: FixingRevision):
+    def save(c):
+        m = guard(c, market_id, body.expected_revision, ["DRAFT"])
+        c.execute("LOCK TABLE fixing_version IN SHARE MODE")
+        old = req.snapshot(c, m["fixing_set_id"])
+        report = build_report(c, m, body.fixing_cutoff)
+        req.require_complete(report)
+        new_versions = {
+            r["fixing_version_id"] for r in report["items"] if r["status"] == "ACTUAL"
+        }
+        old_versions = {r["fixing_version_id"] for r in old.values()}
+        why = body.reason.strip()
+        if old_versions - new_versions or (
+            body.fixing_cutoff != m["fixing_cutoff"] and old_versions == new_versions
+        ):
+            why = require_reason(why)
+        before = required_by_component(
+            build_report(c, m, m["fixing_cutoff"], frozen=True, hints=False)
+        )
+        after = required_by_component(report)
+        invalid = set(m["refresh_required_components"]) | {
+            k for k in before.keys() | after.keys() if before.get(k) != after.get(k)
+        }
+        new_id = req.freeze(c, report)
+        c.execute(
+            "DELETE FROM market_component WHERE market_id=%s AND component_key=ANY(%s)",
+            (market_id, list(invalid)),
+        )
+        c.execute(
+            """UPDATE market SET fixing_set_id=%s,fixing_cutoff=%s,revision=revision+1,qa_id=NULL,
+            refresh_required_components='{}' WHERE market_id=%s""",
+            (new_id, body.fixing_cutoff, market_id),
+        )
+        c.execute(
+            "INSERT INTO market_fixing_revision VALUES (%s,%s,%s,%s,%s,%s)",
+            (market_id, m["revision"] + 1, m["fixing_set_id"], new_id, why, now()),
+        )
+        audit(c, market_id, "FIXING_SET_RESOLVED", why)
+        return detail(c, market_id)
+
+    return write(request, body, 200, save)
+
+
+@router.post(
+    PATH + "/builds",
+    operation_id="startBuild",
+    status_code=202,
+    responses=fixing_error_responses,
+)
 def build(request: Request, market_id: UUID, body: BuildInput):
     def start(c):
         m = guard(c, market_id, body.expected_revision, ["DRAFT"])
@@ -391,6 +508,19 @@ def build(request: Request, market_id: UUID, body: BuildInput):
                 "BUILD_LOGIC_UNAVAILABLE", "構築ワーカーの版が一致しません", 409
             )
         keys = list(dict.fromkeys(body.component_keys))
+        allowed = setting(c, m["build_setting_id"])["rules"].get(
+            "components", COMPONENTS
+        )
+        if set(keys) - allowed.keys():
+            raise Problem("INVALID_COMPONENT", "構築設定にある構成を指定してください")
+        req.require_complete(
+            build_report(c, m, m["fixing_cutoff"], frozen=True, selected=keys)
+        )
+        if set(keys) & set(m["refresh_required_components"]):
+            raise Problem(
+                "FIXING_SET_REFRESH_REQUIRED",
+                "構築用の確定レート集合を更新してください",
+            )
         id = one(
             c,
             """INSERT INTO run(kind,status,logic_id,requested_at,target_count,lease_until)
@@ -425,6 +555,11 @@ def get_build(build_attempt_id: UUID):
           FROM build b JOIN run r ON r.run_id=b.build_attempt_id JOIN market m USING(market_id) WHERE build_attempt_id=%s""",
             (build_attempt_id,),
         )
+        b["fixing_count"] = one(
+            c,
+            "SELECT count(*) n FROM fixing_member WHERE fixing_set_id=%s",
+            (b["fixing_set_id"],),
+        )["n"]
         b["inputs"] = rows(
             c,
             """SELECT i.*,q.import_id,q.row_no,q.raw_value,q.raw_unit,r.raw_line FROM build_input i
@@ -448,6 +583,28 @@ def get_build(build_attempt_id: UUID):
 def qa_values(c, m, built):
     rules = setting(c, m["build_setting_id"])["rules"]
     calendar = get_ref(c, m["ref_id"])["calendar"]
+    if "components" in rules:
+        quotes = {q["quote_key"]: q for q in picks(c, m["market_id"])}
+        ref = get_ref(c, m["ref_id"])
+        snapshot = req.snapshot(c, m["fixing_set_id"])
+        for i, (key, spec) in enumerate(sorted(rules["components"].items()), 1):
+            q, model = reprice(
+                spec, quotes, ref, m["fixing_cutoff"], snapshot, built[key]
+            )
+            input_bp = float(q["normalized_value"]) * 10000
+            model_bp = model * 10000
+            residual = model_bp - input_bp
+            tol = rules["qa_tolerance_bp"]
+            yield (
+                i,
+                built[key]["artifact_id"],
+                input_bp,
+                model_bp,
+                residual,
+                tol,
+                abs(residual) <= tol,
+            )
+        return
     base = built[BASE]
     t, end, df = m["market_date"], base["end_date"], base["terminal_df"]
     start = adjust(day(rules["start"]), calendar)
@@ -535,6 +692,7 @@ def lock(request: Request, market_id: UUID, body: Lock):
         checks = rows(c, "SELECT * FROM qa_check WHERE qa_id=%s", (body.qa_id,))
         if (
             m["qa_id"] != body.qa_id
+            or m["refresh_required_components"]
             or len(current) != 2
             or {q["artifact_id"] for q in checks} != current
             or not all(map(qa_check_accepted, checks))

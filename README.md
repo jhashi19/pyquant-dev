@@ -72,6 +72,27 @@ PYTHONPATH=src .venv/bin/python -m pyquant.cli seed --stage 2 --api http://127.0
 .venv/bin/python -m pytest -q tests/test_fixing_api.py::test_history_concurrent_correction_and_csv_reuse
 ```
 
+## Step 1cの後決めIRSを画面から確認する
+
+上記の起動手順で専用の空DB、対象コミットのwheel、試験時計を用意する。最初は時計を `2025-04-18T09:00:00+09:00` にしてR2・B2・P2・E2をシードする。以下の日時はすべて日本時間。時計の変更は起動時と同じファイルへ時差付きの日時を書き込む。
+
+| 操作 | 照合する値 |
+|---|---|
+| 4月18日に「取引」→「後決めIRSを登録」。R2、名目1,000,000円、固定PAY 0.0365、変動RECEIVE SYN-ON/ON・スプレッド0、両脚4月18日〜22日、TERM・SYN-365-P1で下書き保存→日程プレビュー→コミット | 4月23日払が2行。固定は−400円。変動は未定、観測対象日は18日と21日 |
+| 時計を21日09:30にする。「マーケットデータ」のCSV取込で基準日4月21日・B2を選び、合成市場CSVを取り込んで両行を採用。「新規作成」でR2/B2・JPY_IRS_SYN、同じ市場日、観測・Fixing締切とも09:30、両入力を選ぶ。「構築」で2構成を構築→「品質確認（QA）」→ロック | JPY_DISCOUNTの割引係数1、SYN_ON_FORECASTの終端係数1/1.0002。2構成ともQAの残差は絶対値0.000001 bp以内 |
+| 時計を10:05にする。「現在価値（PV）計算」でIRSと市場を明示選択。評価日4月21日、各情報締切10:05、P2・E2を指定し「条件を確認」。不足行の「登録候補を確認」から合成Fixing CSVを取り込んで行2を選び、10:10にF1を確定。「元の計算条件に戻る」を選ぶ | 必要2、実績0、予測1、不足1。元の締切10:05と、締切後10:10の確定版リンクが表示される。「この版を使う条件に変更」で実績1、予測1、不足0 |
+| Fixing締切を12:00に変更し条件確認→PV計算を起動→結果を開く。元のジョブIDを控える | J1は **100.06円**。固定−400円、変動＋500.06円。変動脚の実績リンクからF1とCSVの行2、予測リンクからSYN-ONの構築物を開ける |
+| F1詳細から「訂正版を作成」。12:45に実公表12:30、7.30%、訂正理由を入力して下書き作成→13:00にF2を確定。同じ取引・市場でFixing締切だけ13:00に変えて新規評価。次にJ1詳細で「同一条件で再実行」 | J2は **400.12円**、J3は **100.06円**。J3の実績リンクはF1。評価日を23日にすると残存CFは0行、PVは0円 |
+
+[合成市場CSV](examples/irs_market.csv)・[合成Fixing CSV](examples/fixing.csv)・[受入例](docs/design/acceptance.md#金曜実績と月曜予測を使うirs)
+
+APIで同じ例と開始済みOISの集合更新を再現するには、リポジトリ直下で次を実行する。専用の一時PostgreSQLと試験時計を使い、取引登録・市場構築・Fixing確定・PV起動のAPI応答を検証する。ブラウザ試験は別プロセスのAPI・ワーカー4種を使う。
+
+```bash
+.venv/bin/python -m pytest -q tests/test_irs_workflow.py
+.venv/bin/python -m pytest -q tests/test_browser.py::test_browser_overnight_irs
+```
+
 ## 順番に画面で確認する
 
 1. **取引**。「割引債を登録」で契約に使う参照データ版、取引ブック、受払通貨を確認する。初期値は買い、約定2025-04-10、受渡04-14、売買代金975,000円、償還2026-04-15、額面金額・償還金額1,000,000円。「下書き保存」→「受払日程を確認」と進み、「取引を確定」を押す。照合した内容は任意でメモに残せる。一覧から開き直し、保存した条件と支払・償還の2件を確認する。
@@ -99,7 +120,7 @@ browser_libs=$(mktemp -d)
 LD_LIBRARY_PATH="$browser_libs/usr/lib/$(dpkg-architecture -qDEB_HOST_MULTIARCH)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" .venv/bin/python -m pytest -q
 ```
 
-pytestは一時ディレクトリ内に専用のPostgreSQL 18クラスタを起動し、試験ごとに空DBを作る。数値回帰、API・ワーカー結合、別DBへのdump/restore、Playwrightによる登録から訂正・再実行までの実ブラウザ試験を含む。Playwrightは空きポートのAPI・UIと実際のwheelに一致する3ワーカーを使用する。API・各ワーカーの接続プール上限は4。OpenAPI型を再生成した後、確認対象のコミットでは `git diff --exit-code -- frontend/src/api-schema.ts` が成功する。
+pytestは一時ディレクトリ内に専用のPostgreSQL 18クラスタを起動し、試験ごとに空DBを作る。数値回帰、API・ワーカー結合、別DBへのdump/restore、Playwrightによる登録から訂正・再実行までの実ブラウザ試験を含む。Playwrightは空きポートのAPI・UIと対象wheelに一致するワーカーを使い、後決めIRSの試験ではFixing取込を含む4種を起動する。API・各ワーカーの接続プール上限は4。OpenAPI型を再生成した後、確認対象のコミットでは `git diff --exit-code -- frontend/src/api-schema.ts` が成功する。
 
 ## 保存と復元
 

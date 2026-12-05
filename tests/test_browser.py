@@ -340,3 +340,19 @@ def test_browser_replay_after_restore(
         wait_for(env["PYQUANT_UI_URL"], process, log)
         wait_logic(identity["artifact_sha256"])
         run_browser("保管wheel配備後", env, tmp_path)
+
+
+def test_browser_overnight_irs(database, seed_stage, wheel_archive, tmp_path):
+    seed_stage(2)
+    env = environment(wheel_archive)
+    with ExitStack() as stack:
+        start_servers(stack, env, tmp_path)
+        for role in ("BUILD", "EVAL", "IMPORT", "FIXING_IMPORT"):
+            stack.enter_context(
+                service(
+                    [sys.executable, "-m", "pyquant.cli", "worker", "--role", role],
+                    env,
+                    tmp_path / (role + ".log"),
+                )
+            )
+        run_browser("後決めIRSと確定レート", env, tmp_path)

@@ -114,6 +114,10 @@ export function contractAmount(value: string) {
   );
 }
 const codeLabels: Record<string, string> = {
+  FIXING_IMPORT: "確定レート取込",
+  SYN_ON_FORECAST: "SYN-ON 予測曲線",
+  FIXED_COUPON: "固定脚利息",
+  FLOAT_COUPON: "変動脚利息",
   BUY: "買い",
   SELL: "売り",
   MODIFIED_FOLLOWING: "翌営業日（月をまたぐ場合は前営業日）",
@@ -312,7 +316,7 @@ export function Grid({
           </thead>
           <tbody>
             {items.map((r, i) => (
-              <tr key={String(r[cols[0].key] ?? i)}>
+              <tr key={String(r[cols[0].key] ?? "") + ":" + i}>
                 {cols.map((c) => (
                   <td key={c.key}>
                     {c.render ? c.render(r) : String(r[c.key] ?? "—")}
@@ -438,18 +442,24 @@ export function query(name: string, value: string) {
   if (name !== "page") u.searchParams.delete("page");
   location.href = u.toString();
 }
-export function Pager({ data }: { data: Row }) {
+export function Pager({
+  data,
+  parameter = "page",
+}: {
+  data: Row;
+  parameter?: string;
+}) {
   const n = data.page;
   return (
     <div className="pager">
       {data.total} 件{" "}
-      <button disabled={n <= 1} onClick={() => query("page", String(n - 1))}>
+      <button disabled={n <= 1} onClick={() => query(parameter, String(n - 1))}>
         前へ
       </button>
       <span>{n}</span>
       <button
         disabled={n * data.page_size >= data.total}
-        onClick={() => query("page", String(n + 1))}
+        onClick={() => query(parameter, String(n + 1))}
       >
         次へ
       </button>
@@ -574,10 +584,12 @@ export function VersionLink({
 }
 export function RunLink({ row }: { row: Row }) {
   const dest =
-    row.kind === "IMPORT"
-      ? "/markets/imports/" + row.run_id
-      : row.kind === "BUILD"
-        ? "/markets/" + row.market_id + "/builds/" + row.run_id
-        : "/jobs/" + row.run_id;
+    row.kind === "FIXING_IMPORT"
+      ? "/fixing-imports/" + row.run_id
+      : row.kind === "IMPORT"
+        ? "/markets/imports/" + row.run_id
+        : row.kind === "BUILD"
+          ? "/markets/" + row.market_id + "/builds/" + row.run_id
+          : "/jobs/" + row.run_id;
   return <a href={dest}>{row.run_id}</a>;
 }

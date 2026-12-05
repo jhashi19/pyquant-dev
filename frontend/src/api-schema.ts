@@ -515,6 +515,23 @@ export interface paths {
         patch: operations["replaceMarketQuotes"];
         trace?: never;
     };
+    "/api/v1/markets/{market_id}/fixing-set": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resolve Fixings */
+        post: operations["resolveBuildFixings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/markets/{market_id}/builds": {
         parameters: {
             query?: never;
@@ -662,6 +679,23 @@ export interface paths {
         put?: never;
         /** Stop */
         post: operations["stopMarket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fixing-requirements/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview Requirements */
+        post: operations["previewFixingRequirements"];
         delete?: never;
         options?: never;
         head?: never;
@@ -908,7 +942,25 @@ export interface components {
             /** Expected Revision */
             expected_revision: number;
             /** Component Keys */
-            component_keys: ("JPY_DISCOUNT" | "ISSUER_Z")[];
+            component_keys: ("JPY_DISCOUNT" | "ISSUER_Z" | "SYN_ON_FORECAST")[];
+        };
+        /** BuildPreview */
+        BuildPreview: {
+            /**
+             * Purpose
+             * @constant
+             */
+            purpose: "BUILD";
+            /**
+             * Market Id
+             * Format: uuid
+             */
+            market_id: string;
+            /**
+             * Fixing Cutoff
+             * Format: date-time
+             */
+            fixing_cutoff: string;
         };
         /** BuiltComponent */
         BuiltComponent: {
@@ -1021,6 +1073,12 @@ export interface components {
         };
         /** Cashflow */
         Cashflow: {
+            /** Leg */
+            leg?: string | null;
+            /** Period No */
+            period_no?: number | null;
+            /** Observations */
+            observations?: components["schemas"]["PricedObservation"][];
             /** Event Key */
             event_key: string;
             /** Payment No */
@@ -1094,6 +1152,21 @@ export interface components {
         };
         /** ContextDetail */
         ContextDetail: {
+            /**
+             * Fixing Cutoff
+             * Format: date-time
+             */
+            fixing_cutoff: string;
+            /**
+             * Market Fixing Set Id
+             * Format: uuid
+             */
+            market_fixing_set_id: string;
+            /**
+             * Market Fixing Cutoff
+             * Format: date-time
+             */
+            market_fixing_cutoff: string;
             /**
              * Context Id
              * Format: uuid
@@ -1178,6 +1251,19 @@ export interface components {
             trade_version_id: string;
             /** Collateral Ccy */
             collateral_ccy: string;
+        };
+        /** ContextPreview */
+        ContextPreview: {
+            /**
+             * Purpose
+             * @constant
+             */
+            purpose: "CONTEXT";
+            /**
+             * Context Id
+             * Format: uuid
+             */
+            context_id: string;
         };
         /** Coverage */
         Coverage: {
@@ -1282,6 +1368,7 @@ export interface components {
             maturity_date?: string | null;
             /** Effective From */
             effective_from?: string | null;
+            terms?: components["schemas"]["IrsInput"] | null;
             /**
              * Draft Token
              * Format: uuid
@@ -1290,6 +1377,8 @@ export interface components {
         };
         /** ErrorDetail */
         ErrorDetail: {
+            /** Fixing Cutoff */
+            fixing_cutoff?: string | null;
             /** Code */
             code: string;
             /** Message */
@@ -1313,6 +1402,16 @@ export interface components {
              * Format: date-time
              */
             recorded_at: string;
+        };
+        /** FixedLeg */
+        FixedLeg: {
+            /** Direction */
+            direction?: string | null;
+            /** Rate */
+            rate?: string | null;
+            schedule?: components["schemas"]["ScheduleInput"] | null;
+        } & {
+            [key: string]: unknown;
         };
         /** FixingDetail */
         FixingDetail: {
@@ -1439,6 +1538,83 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** FixingRequirement */
+        FixingRequirement: {
+            /** Index Id */
+            index_id: string;
+            /** Tenor */
+            tenor: string;
+            /**
+             * Observation Date
+             * Format: date
+             */
+            observation_date: string;
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ACTUAL" | "FORECAST" | "MISSING";
+            /** Fixing Version Id */
+            fixing_version_id: string | null;
+            /** Later Confirmed Version Id */
+            later_confirmed_version_id: string | null;
+            /** Later Confirmed At */
+            later_confirmed_at: string | null;
+            /** Uses */
+            uses: components["schemas"]["RequirementUse"][];
+        };
+        /** FixingRevision */
+        FixingRevision: {
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Fixing Cutoff
+             * Format: date-time
+             */
+            fixing_cutoff: string;
+            /**
+             * Reason
+             * @default
+             */
+            reason: string;
+        };
+        /** FixingRevisionEvent */
+        FixingRevisionEvent: {
+            /** Revision */
+            revision: number;
+            /**
+             * Old Set Id
+             * Format: uuid
+             */
+            old_set_id: string;
+            /**
+             * New Set Id
+             * Format: uuid
+             */
+            new_set_id: string;
+            /**
+             * Old Cutoff
+             * Format: date-time
+             */
+            old_cutoff: string;
+            /**
+             * New Cutoff
+             * Format: date-time
+             */
+            new_cutoff: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+        };
         /** FixingVersion */
         FixingVersion: {
             /**
@@ -1505,6 +1681,20 @@ export interface components {
             /** Draft Token */
             draft_token: string | null;
         };
+        /** FloatingLeg */
+        FloatingLeg: {
+            /** Direction */
+            direction?: string | null;
+            /** Index Id */
+            index_id?: string | null;
+            /** Tenor */
+            tenor?: string | null;
+            /** Spread */
+            spread?: string | null;
+            schedule?: components["schemas"]["ScheduleInput"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1523,8 +1713,16 @@ export interface components {
              */
             status: "QUEUED";
         };
+        /** IrsInput */
+        IrsInput: {
+            fixed_leg?: components["schemas"]["FixedLeg"] | null;
+            float_leg?: components["schemas"]["FloatingLeg"] | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** Issue */
         Issue: {
+            fixing_requirement?: components["schemas"]["FixingRequirement"] | null;
             /** Code */
             code: string;
             /** Message */
@@ -1676,6 +1874,22 @@ export interface components {
         };
         /** MarketDetail */
         MarketDetail: {
+            /** Fixing Revisions */
+            fixing_revisions: components["schemas"]["FixingRevisionEvent"][];
+            /**
+             * Fixing Set Id
+             * Format: uuid
+             */
+            fixing_set_id: string;
+            /**
+             * Fixing Cutoff
+             * Format: date-time
+             */
+            fixing_cutoff: string;
+            /** Refresh Required Components */
+            refresh_required_components: string[];
+            /** Missing Fixings */
+            missing_fixings: components["schemas"]["FixingRequirement"][];
             /**
              * Market Id
              * Format: uuid
@@ -1765,6 +1979,29 @@ export interface components {
             /** Artifact Id */
             artifact_id: null;
         };
+        /** NewIrs */
+        NewIrs: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            product: "IRS";
+            /** Trade Date */
+            trade_date?: string | null;
+            /** Effective From */
+            effective_from?: string | null;
+            /** Ref Id */
+            ref_id?: string | null;
+            /** Book Key */
+            book_key?: string | null;
+            /** Cf Ccy */
+            cf_ccy?: string | null;
+            /** Collateral Ccy */
+            collateral_ccy?: string | null;
+            /** Notional */
+            notional?: number | string | null;
+            terms?: components["schemas"]["IrsInput"];
+        };
         /** NewMarket */
         NewMarket: {
             /**
@@ -1832,10 +2069,57 @@ export interface components {
             /** Effective From */
             effective_from?: string | null;
             /**
-             * Product
-             * @constant
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
              */
             product: "DISCOUNT_BOND";
+        };
+        /** PricedObservation */
+        PricedObservation: {
+            /** Index Id */
+            index_id: string;
+            /** Tenor */
+            tenor: string;
+            /**
+             * Observation Date
+             * Format: date
+             */
+            observation_date: string;
+            /**
+             * Next Business Date
+             * Format: date
+             */
+            next_business_date: string;
+            /**
+             * From Date
+             * Format: date
+             */
+            from_date: string;
+            /**
+             * To Date
+             * Format: date
+             */
+            to_date: string;
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+            /** Days */
+            days: number;
+            /** Rate */
+            rate: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ACTUAL" | "FORECAST";
+            /** Fixing Version Id */
+            fixing_version_id: string | null;
+            /** Forecast Artifact Id */
+            forecast_artifact_id: string | null;
+            /** Build Attempt Id */
+            build_attempt_id: string | null;
         };
         /** Progress */
         Progress: {
@@ -1893,6 +2177,15 @@ export interface components {
             execution_setting_id: string;
             /** Report Ccy */
             report_ccy?: string | null;
+        };
+        /** PvPreview */
+        PvPreview: {
+            /**
+             * Purpose
+             * @constant
+             */
+            purpose: "PV";
+            conditions: components["schemas"]["PvInput"];
         };
         /** PvResults */
         PvResults: {
@@ -2115,6 +2408,50 @@ export interface components {
              */
             remove_quote_keys: string[];
         };
+        /** RequirementReport */
+        RequirementReport: {
+            /**
+             * Fixing Cutoff
+             * Format: date-time
+             */
+            fixing_cutoff: string;
+            /** Required Keys */
+            required_keys: number;
+            /** Missing Keys */
+            missing_keys: number;
+            /** Affected Trades */
+            affected_trades: number;
+            /** Items */
+            items: components["schemas"]["FixingRequirement"][];
+        };
+        /** RequirementUse */
+        RequirementUse: {
+            /** Trade Version Id */
+            trade_version_id?: string | null;
+            /** Leg */
+            leg?: string | null;
+            /** Period */
+            period?: number | null;
+            /** Component Key */
+            component_key?: string | null;
+            /**
+             * Purpose
+             * @enum {string}
+             */
+            purpose: "BUILD" | "COUPON";
+            /**
+             * From Date
+             * Format: date
+             */
+            from_date: string;
+            /**
+             * To Date
+             * Format: date
+             */
+            to_date: string;
+            /** Days */
+            days: number;
+        };
         /** Revision */
         Revision: {
             /** Expected Revision */
@@ -2135,6 +2472,43 @@ export interface components {
             message: string;
             /** Raw Value */
             raw_value: string | null;
+        };
+        /** ScenarioPreview */
+        ScenarioPreview: {
+            /**
+             * Purpose
+             * @constant
+             */
+            purpose: "WHAT_IF";
+            /**
+             * Source Context Id
+             * Format: uuid
+             */
+            source_context_id: string;
+            /**
+             * Valuation Date
+             * Format: date
+             */
+            valuation_date: string;
+        };
+        /** ScheduleInput */
+        ScheduleInput: {
+            /** Start */
+            start?: string | null;
+            /** End */
+            end?: string | null;
+            /** Frequency */
+            frequency?: string | null;
+            /** Rule Key */
+            rule_key?: string | null;
+            /** Roll Day */
+            roll_day?: number | string | null;
+            /** Stub */
+            stub?: string | null;
+            /** Payment Lag Business Days */
+            payment_lag_business_days?: number | null;
+        } & {
+            [key: string]: unknown;
         };
         /** SettingInput */
         SettingInput: {
@@ -2178,6 +2552,11 @@ export interface components {
         };
         /** TradeVersion */
         TradeVersion: {
+            /**
+             * Product
+             * @enum {string}
+             */
+            product: "DISCOUNT_BOND" | "IRS";
             /**
              * Trade Id
              * Format: uuid
@@ -2723,7 +3102,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NewTrade"];
+                "application/json": components["schemas"]["NewTrade"] | components["schemas"]["NewIrs"];
             };
         };
         responses: {
@@ -3688,6 +4067,68 @@ export interface operations {
             };
         };
     };
+    resolveBuildFixings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                market_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FixingRevision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MarketDetail"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
     startBuild: {
         parameters: {
             query?: never;
@@ -3712,13 +4153,40 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
-            /** @description Validation Error */
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };
@@ -4000,6 +4468,66 @@ export interface operations {
             };
         };
     };
+    previewFixingRequirements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PvPreview"] | components["schemas"]["BuildPreview"] | components["schemas"]["ContextPreview"] | components["schemas"]["ScenarioPreview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequirementReport"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+        };
+    };
     confirmPv: {
         parameters: {
             query?: never;
@@ -4022,13 +4550,40 @@ export interface operations {
                     "application/json": components["schemas"]["ContextDetail"];
                 };
             };
-            /** @description Validation Error */
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetail"];
+                };
+            };
+            /** @description Unprocessable Entity */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["ErrorDetail"];
                 };
             };
         };

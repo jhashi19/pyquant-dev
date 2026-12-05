@@ -13,6 +13,7 @@ class CouponPeriod:
     start: date
     end: date
     payment_date: date
+    period_no: int | None = None
 
     def __post_init__(self):
         if not self.start < self.end <= self.payment_date:
@@ -42,6 +43,7 @@ class Observation:
     applied_from: date
     applied_to: date
     due_at: datetime
+    observation_no: int | None = None
 
     @property
     def key(self):
@@ -146,6 +148,7 @@ def compound_coupon(classified, snapshot, forecast_df):
         logs.append(log_factor(rate, days))
         observations.append(
             {
+                "observation_no": obs.observation_no,
                 "index_id": obs.index_id,
                 "tenor": "ON",
                 "observation_date": obs.observation_date,
@@ -181,6 +184,7 @@ def price_overnight_irs(
     snapshot,
     forecast_df,
     discount_df,
+    contract_observations=None,
 ):
     """Amounts are in the contract currency. Both signed legs remain visible after netting."""
     n = checked(float(notional), True)
@@ -188,13 +192,18 @@ def price_overnight_irs(
     # Resolve every remaining fixing before consulting either curve. Preserve
     # contract period numbers even when earlier coupons have already settled.
     remaining = [
-        (leg, number, period)
+        (leg, period.period_no or number, period)
         for leg, periods in (("FIXED", fixed_periods), ("FLOAT", float_periods))
         for number, period in enumerate(periods, 1)
         if period.payment_date > valuation_date
     ]
     classified = {
-        number: classified_observations(period, calendar, index, cutoff, snapshot)
+        number: [
+            (o, require_observation(o, snapshot, cutoff))
+            for o in contract_observations[number]
+        ]
+        if contract_observations is not None
+        else classified_observations(period, calendar, index, cutoff, snapshot)
         for leg, number, period in remaining
         if leg == "FLOAT"
     }
@@ -239,10 +248,23 @@ def calibrate_started_ois(
         raise Problem(
             "INVALID_OIS", "開始済みOISの開始日・市場日・終了日を確認してください"
         )
+    return ois_terminal_df(
+        origin,
+        start,
+        end,
+        fixed_rate,
+        classified_observations(
+            CouponPeriod(start, end, end), calendar, index, cutoff, snapshot
+        ),
+        snapshot,
+    )
+
+
+def ois_terminal_df(origin, start, end, fixed_rate, classified, snapshot):
+    """Fit the one unknown log-DF slope after compounding all frozen observations."""
     known_logs = []
     forecast_days = 0
-    for obs in overnight_observations(start, end, calendar, index):
-        status = require_observation(obs, snapshot, cutoff)
+    for obs, status in classified:
         days = (obs.applied_to - obs.applied_from).days
         if status == "ACTUAL":
             known_logs.append(

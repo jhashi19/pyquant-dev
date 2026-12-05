@@ -31,7 +31,39 @@ class JobReceipt(BaseModel):
     status: Status
 
 
+class RequirementUse(BaseModel):
+    trade_version_id: UUID | None = None
+    leg: str | None = None
+    period: int | None = None
+    component_key: str | None = None
+    purpose: Literal["BUILD", "COUPON"]
+    from_date: date
+    to_date: date
+    days: int
+
+
+class FixingRequirement(BaseModel):
+    index_id: str
+    tenor: str
+    observation_date: date
+    due_at: datetime
+    status: Literal["ACTUAL", "FORECAST", "MISSING"]
+    fixing_version_id: UUID | None
+    later_confirmed_version_id: UUID | None
+    later_confirmed_at: datetime | None
+    uses: list[RequirementUse]
+
+
+class RequirementReport(BaseModel):
+    fixing_cutoff: datetime
+    required_keys: int
+    missing_keys: int
+    affected_trades: int
+    items: list[FixingRequirement]
+
+
 class Issue(BaseModel):
+    fixing_requirement: FixingRequirement | None = None
     code: str
     message: str
     field: str | None = None
@@ -50,6 +82,7 @@ class Conflict(BaseModel):
 
 
 class ErrorDetail(BaseModel):
+    fixing_cutoff: datetime | None = None
     code: str
     message: str
     issues: list[Issue]
@@ -73,7 +106,26 @@ class BondPrice(BaseModel):
     unit: Literal["PER_100"]
 
 
+class PricedObservation(BaseModel):
+    index_id: str
+    tenor: str
+    observation_date: date
+    next_business_date: date
+    from_date: date
+    to_date: date
+    due_at: datetime
+    days: int
+    rate: float
+    status: Literal["ACTUAL", "FORECAST"]
+    fixing_version_id: UUID | None
+    forecast_artifact_id: UUID | None
+    build_attempt_id: UUID | None
+
+
 class Cashflow(BaseModel):
+    leg: str | None = None
+    period_no: int | None = None
+    observations: list[PricedObservation] = Field(default_factory=list)
     event_key: str
     payment_no: int
     payment_date: date
@@ -112,6 +164,8 @@ class PvResults(BaseModel):
     report_total: float | None
     items: list[PvUnit]
 
+
+fixing_error_responses = {code: {"model": ErrorDetail} for code in (400, 404, 409, 422)}
 
 submission_responses = {
     200: {"model": JobReceipt},
@@ -170,6 +224,7 @@ class ReferencePage(BaseModel):
 
 
 class TradeVersion(StoredDetail):
+    product: Literal["DISCOUNT_BOND", "IRS"]
     trade_id: UUID
     trade_version_id: UUID
     version_state: Literal["DRAFT", "COMMITTED", "SUPERSEDED", "DISCARDED"]
@@ -189,6 +244,9 @@ class ContextMember(BaseModel):
 
 
 class ContextDetail(StoredDetail):
+    fixing_cutoff: datetime
+    market_fixing_set_id: UUID
+    market_fixing_cutoff: datetime
     context_id: UUID
     trade_set_id: UUID
     members: list[ContextMember]
@@ -272,7 +330,22 @@ class BuiltComponent(StoredDetail):
     inputs: list[QuoteInput]
 
 
+class FixingRevisionEvent(BaseModel):
+    revision: int
+    old_set_id: UUID
+    new_set_id: UUID
+    old_cutoff: datetime
+    new_cutoff: datetime
+    reason: str
+    recorded_at: datetime
+
+
 class MarketDetail(StoredDetail):
+    fixing_revisions: list[FixingRevisionEvent]
+    fixing_set_id: UUID
+    fixing_cutoff: datetime
+    refresh_required_components: list[str]
+    missing_fixings: list[FixingRequirement]
     market_id: UUID
     state: Literal[
         "DRAFT",

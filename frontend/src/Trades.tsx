@@ -1,3 +1,4 @@
+import { IrsTrade } from "./IrsTrade";
 import type { Reply } from "./common";
 import { useEffect, useState } from "react";
 import {
@@ -40,6 +41,7 @@ export function Trades() {
     <>
       <header>
         <h1>取引一覧</h1>
+        <a href="/trades/new-irs">後決めIRSを登録</a>
         <a className="primary" href="/trades/new">
           割引債を登録
         </a>
@@ -245,6 +247,7 @@ export function TradeForm() {
     if (k === "effective_from") return dateTime(v);
     return ["side", "payment_rule"].includes(k) ? codeLabel(v) : String(v);
   }
+  if (t?.product === "IRS") return <IrsTrade record={t} />;
   if (!fresh && !t)
     return (
       <>

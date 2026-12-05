@@ -1,3 +1,11 @@
+import {
+  FixingHome,
+  FixingImport,
+  FixingVersion,
+  FixingSet,
+  ManualFixing,
+} from "./Fixings";
+import { IrsTrade } from "./IrsTrade";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { Trades, TradeForm } from "./Trades";
@@ -117,6 +125,7 @@ function App() {
     parts = path.split("/");
   const links = [
     ["/trades", "取引"],
+    ["/fixings", "確定レート"],
     ["/markets", "マーケットデータ"],
     ["/calculations/pv", "現在価値（PV）計算"],
     ["/jobs", "ジョブ履歴"],
@@ -129,6 +138,14 @@ function App() {
   else if (path.startsWith("/references") || path.startsWith("/settings"))
     content = <Settings refSet={path.startsWith("/references")} />;
   else if (path === "/" || path === "/trades") content = <Trades />;
+  else if (path === "/trades/new-irs") content = <IrsTrade />;
+  else if (path === "/fixings") content = <FixingHome />;
+  else if (path === "/fixings/manual") content = <ManualFixing />;
+  else if (parts[1] === "fixing-versions")
+    content = <FixingVersion id={parts[2]} />;
+  else if (parts[1] === "fixing-imports")
+    content = <FixingImport id={parts[2]} />;
+  else if (parts[1] === "fixing-sets") content = <FixingSet id={parts[2]} />;
   else if (path.startsWith("/trades/")) content = <TradeForm />;
   else if (path === "/markets") content = <MarketList />;
   else if (path === "/markets/new") content = <NewMarket />;
@@ -144,7 +161,7 @@ function App() {
   else if (parts[1] === "jobs" && parts[3] === "pv")
     content = <Results id={parts[2]} />;
   else if (parts[1] === "jobs") content = <JobDetail id={parts[2]} />;
-  else if (["logic-versions", "fixing-sets"].includes(parts[1]))
+  else if (parts[1] === "logic-versions")
     content = (
       <Details
         path={path}

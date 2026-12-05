@@ -3,9 +3,12 @@ import signal
 import threading
 from uuid import uuid4
 
+from . import irs, irs_curves
+from . import requirements as req
 from .db import Problem, audit, js, now, one, rows, session
 from .fixing_imports import fixing_reference, parse_fixing_csv
 from .markets import BASE, COMPONENTS, CREDIT, artifacts, picks
+from .overnight import price_overnight_irs
 from .quotes import parse_csv
 from .reference import get_ref, setting
 from .valuation import adjust, calibrate, day, discount, price
@@ -241,18 +244,25 @@ def build_market(task):
         existing = artifacts(c, mid)
         selected = {q["quote_key"]: q for q in picks(c, mid)}
         rules = setting(c, m["build_setting_id"], "BUILD")["rules"]
-        cal = get_ref(c, m["ref_id"])["calendar"]
+        ref = get_ref(c, m["ref_id"])
+        cal = ref["calendar"]
+        snapshot = req.snapshot(c, build["fixing_set_id"])
     t = m["market_date"]
-    end = adjust(day(rules["end"]), cal)
+    specs = rules.get("components", {})
+    end = None if specs else adjust(day(rules["end"]), cal)
     new = {}
-    for key in (BASE, CREDIT):
+    for key in specs or COMPONENTS:
         if key not in build["component_keys"] or key in existing:
             continue
-        quote = selected.get(COMPONENTS[key])
-        if not quote:
+        quote = selected.get(COMPONENTS.get(key))
+        if not specs and not quote:
             raise Problem("MISSING_QUOTE", f"{COMPONENTS[key]} を採用してください")
         df = spread = parent = iterations = None
-        if key == BASE:
+        if specs:
+            quote, end, df, iterations = irs_curves.calibrate_component(
+                specs[key], selected, ref, t, m["fixing_cutoff"], snapshot
+            )
+        elif key == BASE:
             df, iterations = calibrate(
                 t, day(rules["start"]), end, float(quote["normalized_value"]), cal
             )
@@ -296,7 +306,12 @@ def build_market(task):
                 "INSERT INTO market_component VALUES (%s,%s,%s)",
                 (mid, key, a["artifact_id"]),
             )
-        state = "QA_PENDING" if set(existing) | set(new) == set(COMPONENTS) else "DRAFT"
+        state = (
+            "QA_PENDING"
+            if set(existing) | set(new) == set(specs or COMPONENTS)
+            and not m["refresh_required_components"]
+            else "DRAFT"
+        )
         c.execute(
             "UPDATE market SET state=%s,current_build_id=NULL WHERE market_id=%s",
             (state, mid),
@@ -320,6 +335,12 @@ def evaluate(task):
             "SELECT tv.* FROM context_member cm JOIN trade_version tv USING(trade_version_id,trade_id) WHERE context_id=%s ORDER BY trade_id",
             (ctx["context_id"],),
         )
+        irs_inputs = {
+            t["trade_version_id"]: irs.valuation_inputs(c, t, ctx, built)
+            for t in members
+            if t["product"] == "IRS"
+        }
+        snapshot = req.snapshot(c, ctx["fixing_set_id"]) if irs_inputs else {}
         payments = rows(
             c,
             "SELECT p.* FROM payment p JOIN context_member cm USING(trade_version_id) WHERE context_id=%s ORDER BY payment_date",
@@ -346,7 +367,18 @@ def evaluate(task):
     for t in members:
         tid, vid, ccy = t["trade_id"], t["trade_version_id"], t["cf_ccy"]
         try:
-            result = price(t, by_version.get(vid, []), ctx["valuation_date"], lookup)
+            if vid in irs_inputs:
+                result = price_overnight_irs(**irs_inputs[vid], snapshot=snapshot)
+                payment_keys = {(p["leg"], p["period_no"]): p for p in by_version[vid]}
+                for cf in result["cashflows"]:
+                    payment = payment_keys[cf["leg"], cf["period_no"]]
+                    cf.update(
+                        event_key=payment["event_key"], payment_no=payment["payment_no"]
+                    )
+            else:
+                result = price(
+                    t, by_version.get(vid, []), ctx["valuation_date"], lookup
+                )
             code = None
         except (Problem, ArithmeticError) as exc:
             result = None
@@ -354,7 +386,7 @@ def evaluate(task):
         with session() as c:
             if not guarded(c, task):
                 return
-            bond = result["bond_price"] if result else {}
+            bond = result.get("bond_price", {}) if result else {}
             c.execute(
                 """INSERT INTO unit_result VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
@@ -390,6 +422,27 @@ def evaluate(task):
                             cf["discounted_amount"],
                         ),
                     )
+                    for obs in cf.get("observations", []):
+                        c.execute(
+                            """INSERT INTO pv_observation VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                            (
+                                id,
+                                aid,
+                                tid,
+                                ccy,
+                                cf["event_key"],
+                                cf["payment_no"],
+                                obs["observation_no"],
+                                vid,
+                                cf["period_no"],
+                                obs["rate"],
+                                ctx["fixing_set_id"]
+                                if obs["fixing_version_id"]
+                                else None,
+                                obs["fixing_version_id"],
+                                obs["forecast_artifact_id"],
+                            ),
+                        )
                 success += 1
     with session() as c:
         r = guarded(c, task)
