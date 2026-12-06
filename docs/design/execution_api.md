@@ -455,7 +455,7 @@ IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す
 
 ### FRAの登録と評価
 
-`createTrade` の `product="FRA"` で次の下書きを作る。`ref_id` は公開済みJPY_TERM v1の実IDに置き換える。取引の `fixed_rate` は年率小数の十進文字列。手入力Fixingの値・単位と、市場CSVの百分率はそれぞれの取込規約に従う。
+`createTrade` の `product="FRA"` で次の下書きを作る。`ref_id` は公開済みJPY_TERM v1の実IDに置き換える。`notional` と年率小数の `terms.fixed_rate` はIRSと同じ有限なASCII十進文字列（符号・指数表記可、PostgreSQLのnumericの保存範囲内）。手入力Fixingの値・単位と、市場CSVの百分率はそれぞれの取込規約に従う。
 
 ```json
 {
@@ -471,11 +471,44 @@ IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す
 }
 ```
 
+FRAの作成・PATCHで売買方向を指定する場所は `terms.side`（BUY／SELL）。トップレベルの `side` は、値がnull・同値・異値のいずれでも422、`issues[].field="side"`。FRAの版応答は下書き・確定後ともトップレベルのsideキーを省略する。下書きの売買方向は入力済みなら `terms.side`、明示nullで消去した場合は同項目を省略する。確定後は親の正本値を `terms.side` として返す。
+
+| 検証時点 | 422 `INVALID_FIELD` の条件と `issues[].field` |
+|---|---|
+| 作成・PATCH | 名目・固定年率にJSON数値、全角数字、NUL、空文字、非有限表記等を指定した場合は `notional` 又は `terms.fixed_rate`。未知の契約項目は `terms.<key>`、BUY／SELL以外の非null値は `terms.side`。未入力項目を含む下書きは保存できる。PATCHの省略は元の値を保持する。 |
+| プレビュー・直接コミット | 名目が未入力又は0以下なら `notional`、固定年率・売買方向の欠落は各項目のパス。開始・終了日単独の不備は各日付のパス。開始日≧終了日（未調整又は調整後）、期末と指数満期の不一致は `terms.end_date`。未知又は後決めの指数は `terms.index_id`、その指数の未対応テナーは `terms.tenor`、精算方式・規約の不備は `terms.settlement_method`・`terms.rule_key`。両操作で同じJPY建て・JPY担保と日程の規約を検証する。 |
+
+この例の `previewTrade`、`commitTrade`、確定版の `getTradeVersion` は次の同じ契約日程を返す。DBでNULLのレッグ・期間は、APIでイベントに対応するFRA・1に写す。
+
+| 応答内の位置 | 値（取引版IDは実ID） |
+|---|---|
+| `payments[0]` | `trade_version_id` は対象版、`event_key=FRA_SETTLEMENT, leg=FRA, period_no=1, payment_no=1, ccy=JPY`。調整後の `start_date=2025-01-02, end_date=2025-04-02`、入力の `unadjusted_date=2025-01-02`、`payment_date=2025-01-02, amount=null`、`formula="符号 × N × α × (L − K) / (1 + α × L)"`。 |
+| `payments[0].observations[0]` | `trade_version_id` は精算行と同じ版、`leg=FRA, period_no=1, observation_no=1, index_id=SYN-TERM, tenor=3M`。Oは `observation_date=2024-12-31`、`next_business_date=2025-01-01`、`index_value_date=applied_from=2025-01-02`、`index_maturity_date=applied_to=2025-04-02`、`due_at` は2024-12-31 11:00 JSTと同じ時刻。 |
+
 | 操作 | 応答と検証 |
 |---|---|
-| 下書き作成・更新、`previewTrade, commitTrade, getTradeVersion` | 作成201、部分入力・PATCH・トークン競合409・操作ID再送は共通契約を使う。プレビューと直接コミットは同じ必須項目を検証する。JPY建て・JPY担保、正の名目、有限な契約年率、売買方向、順序の正しい開始・終了日と、調整後の日程を照合する。上の契約は200、`payments[]` にFRA_SETTLEMENT（脚FRA・期間1・支払番号1・01-02払）が1件、amountはnull、算式と契約観測1件を返す。観測の `applied_from, applied_to` は01-02→04-02。未知又は後決めの指数は `terms.index_id`、その指数の未対応テナーは `terms.tenor`、未対応の方式は `terms.settlement_method`、不適格な規約は `terms.rule_key`、期末が指数満期と異なる契約は `terms.end_date` で422 `INVALID_FIELD`。 |
+| 下書き作成・更新、プレビュー・確定・版照会 | 作成201、更新・プレビュー・確定・照会は200。編集トークンの競合409と操作ID再送は共通契約を使う。プレビューと直接コミットの422は下書きを保持する。 |
 | `previewFixingRequirements, confirmPv` | 前決めIRSと同じく時点に適格なJPY_TERMの明示ref_id、市場、価格・実行設定を使う。残存精算の `uses[]` は `purpose="FRA_SETTLEMENT", leg="FRA", period=1`、from_date=A、to_date=B、days=B−A、index_value_date=U、index_maturity_date=V。公表期限以降の実績不足は422 `MISSING_FIXING`、予測が必要で対応構築物がない場合は422 `MISSING_CURVE`（SYN-TERM／3M）。プレビューはいずれも200で観測を分類し、確認422では条件・ジョブの増分0。 |
-| `startPv, getPvResults, replayJob` | 成功したFRAの `items[].model` は `FRA_ISDA_START`、bond_priceはnull。残存精算CFの `observations[0]` は前決めIRSと同じ実績版又は予測構築物・生成試行、契約のU,V、適用区間、年率を返す。FRA精算CFに限り `settlement_method="ISDA_START", year_fraction, settlement_denominator` を返す。年数は固定したU,VとACT/360、分母は採用試行の値で、いずれも丸め前のJSON数値。amountは期首精算額、discount_factorはD(t,A)、discounted_amountは原通貨PV。決済済みは成功・PV 0・空配列。同一条件再実行は元の取引版・集合・市場・評価ロジック版を使う。 |
+| `startPv, getPvResults, replayJob` | FRAの `items[].model` は成功・失敗とも `FRA_ISDA_START`、bond_priceはnull。全件失敗のUNIT_ERRORSでもモデル名を返し、失敗行は診断コード・pv=null・cashflows=[]を持つ。残存精算CFの `observations[0]` は前決めIRSと同じ実績版又は予測構築物・生成試行、契約のU,V、適用区間、年率を返す。OpenAPIのCFはイベント別の型とし、FRA精算では `settlement_method="ISDA_START", year_fraction, settlement_denominator` が必須。割引債・IRSを含む他のCFではこの3キーを省略する。年数は調整後の利息期間[A,B)の実暦日数÷360（初期はA=U、B=V）、分母は採用試行の値で、いずれも丸め前のJSON数値。amountは期首精算額、discount_factorはD(t,A)、discounted_amountは原通貨PV。決済済みは成功・PV 0・空配列。同一条件再実行は元の取引版・集合・市場・評価ロジック版を使う。 |
+
+OpenAPI 3.1でCF共通項目に重ねるイベント別の制約は次のとおり。
+
+```yaml
+type: object
+required: [event_key]
+oneOf:
+  - properties:
+      event_key: {const: FRA_SETTLEMENT}
+      settlement_method: {const: ISDA_START}
+      year_fraction: {type: number, exclusiveMinimum: 0}
+      settlement_denominator: {type: number, exclusiveMinimum: 0}
+    required: [settlement_method, year_fraction, settlement_denominator]
+  - properties:
+      event_key: {type: string, not: {const: FRA_SETTLEMENT}}
+      settlement_method: false
+      year_fraction: false
+      settlement_denominator: false
+```
 
 12-31正午の買いの `cashflows[0]` の抜粋。日付は調整後の精算日、数値はJPYの金額又は無次元の係数。観測の `fixing_version_id` は実際のF1のIDになる。
 
@@ -488,7 +521,7 @@ IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す
 }
 ```
 
-FRA対応の新しい公開PRICING版（設定キー `JPY_TERM_LINEAR`）は `rules.models` で `IRS → TERM_IRS, FRA → FRA_ISDA_START` を指定する。前者はSYN-TERM／3Mの前決め契約用。不足プレビューと条件確認で各取引に適合するモデルを検査し、実行と結果表示でも固定した設定の同じモデルを使う。単一モデルの旧設定版もその対応商品で使える。旧TERM_IRS設定でFRAを確認すれば422 `INVALID_SETTING`、条件・ジョブの増分0。OpenAPIでは取引・結果を商品別に型付けし、必要Fixingの用途にFRA_SETTLEMENTを加える。[契約・結果の保存](data_model.md#fraの契約と精算明細の保存)・[試験時計と期待額](acceptance.md#fraの実装と検算)
+FRA対応の新しい公開PRICING版（設定キー `JPY_TERM_LINEAR`）は `rules.models` で `IRS → TERM_IRS, FRA → FRA_ISDA_START` を指定する。前者はSYN-TERM／3Mの前決め契約用。不足プレビューと条件確認で各取引に適合するモデルを検査し、実行と結果表示でも固定した設定の同じモデルを使う。単一モデルの旧設定版もその対応商品で使える。旧TERM_IRS設定でFRAを選んだ場合、又はJPY_TERM_LINEARでDISCOUNT_BONDやSYN-ON／ONの後決めIRSを選んだ場合は、単独でも対応商品との混在でも不足プレビュー・条件確認ともに422 `INVALID_SETTING`。市場・参照候補と取引版を解決したら、各取引版の商品・指数規約がモデルの対象かを参照版同士の一致検査より先に判定する。条件・ジョブの増分は0件。OpenAPIでは取引・結果を商品別に型付けし、必要Fixingの用途にFRA_SETTLEMENTを加える。[契約・結果の保存](data_model.md#fraの契約と精算明細の保存)・[試験時計と期待額](acceptance.md#fraの実装と検算)
 
 ## マルチCSAと先物のAPI
 
