@@ -20,7 +20,7 @@
 | operationId・要求 | 200応答と用途 |
 |---|---|
 | `getApiVersion` GET `/system/version` | `{component:"api", version, git_sha, dirty}`。稼働中API自身の完全なGit SHA、ビルド元の未コミット変更有無。UIは配信されたUIビルドの同じ2項目を別に表示する |
-| `listRefSets` GET `/reference-sets`、`getRefSet` GET `/reference-sets/{ref_id}` | 公開候補、及び指定版の有効期間・公開時刻、通貨・ブック・発行体・指数・カレンダー・用途別規約・市場範囲 `scopes[].scope`（R1には `JPY_SYN`）。一覧に `ref_as_of` を渡すと下記の条件確認と同じ候補を同じ優先順で返す。履歴照会は指定版 |
+| `listRefSets` GET `/reference-sets`、`getRefSet` GET `/reference-sets/{ref_id}` | 公開候補、及び指定版の有効期間・公開時刻、通貨・ブック・発行体・指数・カレンダー・用途別規約・市場範囲 `scopes[].scope`（R1には `JPY_SYN`）。一覧は任意の `ref_as_of, set_key` を受け取る。時点ありは指定セット（キー省略時はSTANDARD）の公開・有効版を公開時刻、版番号の降順で返す。時点なしは全状態の履歴を返し、キー指定時だけセットで絞る。詳細は指定版 |
 | `listSettings` GET `/settings`、`getSetting` GET `/settings/{setting_id}` | `kind,state` で候補を取得。指定版の業務キー・版番号・前版・状態・規則と単位。段階1の管理スクリプトで検証・公開したB1・P1・E1を選択できる |
 | `getFixingSet` GET `/fixing-sets/{fixing_set_id}`、`getLogicVersion` GET `/logic-versions/{logic_id}` | 前者は構成件数・採用版リスト（F0は0件・空配列）。後者はセマンティック版、完全なGit SHA、dirty、実行物・依存ロックの各SHA-256。構築試行と評価コンテキストから各自の使用版を参照する |
 
@@ -103,7 +103,7 @@ I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", no
 | `startPv` POST `/jobs/pv` | `{context_id:C1}` と `Idempotency-Key`。既存キーを最初に照合し、新規なら未使用C1、M1の停止有無、L1と実行物・依存ロックの一致を親ロック下で再検証 | 初回202でJ1・QUEUED。M2ができてもM1を使う。M1停止又は稼働版の変化は409・J1相当の拒否ジョブ1件。C1はその依頼に消費される |
 | `replayJob` POST `/jobs/{source_job_id}/replays` | 元J1、空の本文、新しい依頼キー。既存キー照合後、元ジョブ行のロック下で状態を検証する。受付済みの終端4状態（COMPLETED、COMPLETED_WITH_ERRORS、FAILED、CANCELLED）だけが対象。保存済みC1とL1を参照し、M1の停止理由を表示 | 元状態が対象外なら409 `SOURCE_JOB_NOT_REPLAYABLE`、`job_id=null,status=null`、新規ジョブ0件。対象状態で元L1・両ハッシュに一致する生存ワーカーが0台なら409・拒否ジョブID。一致すれば202 `{job_id:J3,source_job_id:J1,context_id:C1,status:QUEUED}`。いずれも市場の構築試行は増えない |
 
-`confirmPv` では `ref_as_of` が必須、`ref_id` は任意。段階1の参照データセット業務IDについて、PUBLISHED、公開時刻≦基準時点、かつ有効期間 `[from,to)` に基準時点を含む版が候補となる（終了未設定は上限なし）。省略時は公開時刻・版番号の降順で先頭を解決し、明示時は指定版がこの候補に入ることを検証する。候補なし・指定不適格は422でC・Jともに作成しない。市場範囲は解決した参照版の `scopes` と照合する。
+`confirmPv` では `ref_as_of` が必須、`ref_id` は任意。PUBLISHED、公開時刻≦基準時点、有効期間 `[from,to)` に基準時点を含むことを検査する（終了未設定は上限なし）。ID省略時はSTANDARDの適格版を公開時刻・版番号の降順で選ぶ。ID明示時はそのIDが属するセットで指定版の適格性を検証する。候補なし・指定不適格は422でC・Jともに作成しない。市場範囲は解決した参照版の `scopes` と照合する。
 
 確認した入力を編集したら再確認する。`getContext` は保存済みの指定・版を読み出し、`members[]` の各要素に `trade_id, trade_version_id, collateral_ccy` を返す。新規起動で既に消費した場合は `submitted_job_id` も返す。J2用の新規確認ではC1から市場情報締切だけを16:30へ進め、他の時点・設定は同じにしてM2を選ぶ。稼働ワーカーが0台又は複数評価版が混在する場合、条件確認は422、確認済み条件の新規起動は409となる。生存通知10秒・TTL 30秒で、停止登録・用途・両ハッシュを検証する。元版を指定する再実行は他版との併存中も一致版を使用できる。[稼働評価版の選択](data_model.md#稼働評価版の選択)
 
@@ -191,6 +191,8 @@ components:
               purpose: {type: string}
               from_date: {type: string, format: date}
               to_date: {type: string, format: date}
+              index_value_date: {type: string, format: date}
+              index_maturity_date: {type: string, format: date}
               days: {type: integer, minimum: 1}
               trade_version_id: {type: string, format: uuid}
               leg: {type: string}
@@ -199,6 +201,11 @@ components:
             oneOf:
               - required: [trade_version_id, leg, period]
               - required: [component_key]
+      allOf:
+        - if: {properties: {tenor: {const: 3M}}}
+          then: {properties: {uses: {items: {required: [index_value_date, index_maturity_date]}}}}
+        - if: {properties: {tenor: {const: "ON"}}}
+          then: {properties: {uses: {items: {properties: {index_value_date: false, index_maturity_date: false}}}}}
       if: {properties: {status: {const: ACTUAL}}}
       then: {properties: {fixing_version_id: {type: string, format: uuid}}}
       else: {properties: {fixing_version_id: {type: "null"}}}
@@ -326,8 +333,9 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | 各観測の項目 | 応答と画面での照合 |
 |---|---|
 | `index_id, tenor, observation_date, from_date, to_date, days, rate` | 使用した指数と対象日、この明細に適用した半開区間・暦日数、計算で使った年率小数（JSON数値）。経過利息は価格表示用受渡日までの適用分 |
+| `index_value_date, index_maturity_date` | 3Mでは実績・予測とも契約で固定した指数価値日Uと満期Vを日付で返す。ONの結果では両方null |
 | `status=ACTUAL, fixing_version_id` | 当該評価の固定集合の版ID。`getFixingVersion` でその版の情報源、手入力又は原CSVの `import_id,row_no` を取得する。予測用項目はnull |
-| `status=FORECAST, forecast_artifact_id, forecast_from_date, forecast_to_date` | 固定市場の指数別予測曲線の構築物IDと、Q比を照会した元の指数区間。`fixing_version_id` はnull。予測区間と適用区間はスタブや経過利息で異なり得る |
+| `status=FORECAST, forecast_artifact_id, build_attempt_id, forecast_from_date, forecast_to_date` | 固定市場の指数別予測曲線の構築物ID、その生成試行（`build_attempt_id`）と、Q比を照会した元の指数区間。`fixing_version_id` はnull。予測区間と適用区間はスタブや経過利息で異なり得る |
 
 受入例J1の変動CFには04-18の `ACTUAL`（F1、3日、0.0365）と04-21の `FORECAST`（SYN-ONの構築物、1日、0.073）が並ぶ。同条件の後決め変動債では経過利息の配列に04-18の1件だけを返す。取引が失敗した場合は診断を返し、正式なCF・価格行を作成しない。
 
@@ -403,15 +411,15 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | FRA | `side, start_date, end_date, fixed_rate, index_id, tenor, settlement_method=ISDA_START, rule_key` | 観測日・期首決済日・精算額式。評価後は精算1行又は決済後残存0行 |
 | FIXED_BOND／FLOATING_BOND | `side,issuer_key,credit_rule,settlement_date,redemption_amount,consideration,coupon_schedule`。固定はcoupon_rate、変動はindex_id・tenor・spread。considerationは金額、Dirty価格、又はClean価格＋合意済み経過利息のいずれか | 利息・償還・取引対価を区別。評価後は価格用受渡日・Clean・Dirty・経過利息と使用した観測を返す |
 
-IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す。符号と指数表記を使用できる。PATCHの省略・null規則は脚と日程の各項目にも適用する。複数期の明示ロール日は、最終スタブでは契約開始日、初回スタブでは契約終了日と一致させる。指定日がその月に存在しない場合は月末を用いる。矛盾は営業日調整前に `terms.<脚>.schedule.roll_day` の422とする。変動脚の `observation_shift`・`lookback`・`lockout` は省略・null・整数の0を受け付ける。プレビュー・コミット・版照会の受払は `payment_date,event_key,payment_no` 順、各期間の観測は `observation_no` 順で返す。
+IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す。符号と指数表記を使用できる。PATCHの省略・null規則は脚と日程の各項目にも適用する。複数期の明示ロール日は、最終スタブでは契約開始日、初回スタブでは契約終了日と一致させる。指定日がその月に存在しない場合は月末を用いる。矛盾は営業日調整前に `terms.<脚>.schedule.roll_day` の422とする。変動脚の `observation_shift, lookback, lockout` はON・3Mとも省略・null・整数の0を受け付け、すべて調整なしとして扱う。プレビュー・コミット・版照会の受払は `payment_date,event_key,payment_no` 順、各期間の観測は `observation_no` 順で返す。
 
 例えば合成IRSの変動脚は `{"direction":"RECEIVE","index_id":"SYN-ON","tenor":"ON","spread":"0","schedule":{"start":"2025-04-18","end":"2025-04-22","frequency":"TERM","rule_key":"SYN-365-P1"}}`。固定脚は同一日程、PAY、rate="0.0365"。両脚の契約プレビューで04-23の支払を確認し、変動側のamountはnullと算式、評価後の `getPvResults` には額500.06と使用した2観測を返す。[検算・操作手順](acceptance.md#fixingと線形商品の受入例)
 
 ### 前決めIRSの登録と評価
 
-実装単位2では上記のIRSにSYN-TERM／3Mを追加する。受入用の参照セットは `JPY_TERM`、ブックは `SYN-BOOK-1`。時点を指定する `listRefSets` に任意の `set_key` を加え、省略時は従来どおりSTANDARDを検索する。時点なしの一覧はキー指定時だけ絞る。PVの `ref_id` を明示したときはそのIDで参照版を引き、公開時刻・有効期間を `ref_as_of` で検査する。省略時は従来のSTANDARDの時点選択を使う。3Mでは取引・市場のBUILD・PRICING・EXECUTIONの各参照版の一致と、価格モデル `TERM_IRS` を不足プレビュー・条件確認の両方で検査する。
+実装単位2では上記のIRSにSYN-TERM／3Mを追加する。受入用の参照セットは `JPY_TERM`、ブックは `SYN-BOOK-1`。PV画面は `listRefSets(ref_as_of, set_key=JPY_TERM)` から選んだ版のIDを `previewFixingRequirements` の `conditions.ref_id` と `confirmPv` の `ref_id` に渡す。市場をLATESTで選ぶ際は選択版の `getRefSet` が返す `scopes[].scope` を使う。3Mでは取引・市場のBUILD・PRICING・EXECUTIONの各参照版の一致と、価格モデル `TERM_IRS` を不足プレビュー・条件確認の両方で検査する。
 
-次は `createTrade` の短い末尾スタブの要求例。例示のUUIDは公開したJPY_TERMの実IDに置き換える。通常の単一期は両脚の `end` を04-02、`frequency` を `TERM` とし、`roll_day, stub, stub_rate_rule` を省略する。
+次は `createTrade` の短い末尾スタブの要求例。例示のUUIDは公開したJPY_TERMの実IDに置き換える。通常期の要求例を作るには、両脚の `end` を04-02、`frequency` を `TERM` として `roll_day, stub` を外す。この例では任意の `stub_rate_rule` も省略する。
 
 ```json
 {
@@ -427,14 +435,23 @@ IRSの名目・固定金利・スプレッドはASCIIの十進文字列で渡す
 }
 ```
 
+変動脚の各項目は次表に従い、`previewTrade` と直接の `commitTrade` は同じ判定を行う。表の200は他の契約条件も適格な場合。422は `INVALID_FIELD` と `issues[].field` に該当項目の完全なパスを返す。
+
+| 項目 | ON | 3M・通常期のみ | 3M・端数期あり |
+|---|---|---|---|
+| `terms.float_leg.stub_rate_rule` | 省略・nullは200。値を指定すると422 | 省略・null・`REGULAR_TENOR` は200。明示値は契約に保存し、通常期の計算は同じ。その他は422 | `REGULAR_TENOR` のみ200。省略・null・その他は422 |
+| `terms.float_leg.observation_shift`、`terms.float_leg.lookback`、`terms.float_leg.lockout`（各項目） | 省略・null・整数0は200。その他は422 | ONと同じ | ONと同じ |
+
+3M変動脚の `terms.float_leg.schedule.frequency` は `TERM` または `3M`。例えば `6M` はこのパスで422となる。固定脚の頻度は固定脚の日程規約に従う。
+
 | 操作 | 保存・応答・失敗の契約 |
 |---|---|
-| `createTrade, updateTradeDraft, previewTrade, commitTrade, getTradeVersion` | `terms.float_leg.stub_rate_rule` の指定値は `REGULAR_TENOR`。未知値、又は端数期を含む前決め脚で省略・nullならプレビューと直接コミットは422、項目はこのパス。下書きは修正できる。3Mの各変動期の `payments[].observations[]` に `tenor, index_value_date, index_maturity_date` を返す。既存の `applied_from, applied_to, due_at` は引き続き適用期間と期限を表す。変動額はnull、固定額は符号付き。旧ON入力の省略項目を操作受付の照合内容に追加しない。 |
-| `previewFixingRequirements`（PV） | キーは（指数・テナー・観測日）。`items[].uses[]` に3Mの `index_value_date, index_maturity_date` を追加し、`from_date, to_date, days` は利息の適用区間と日数を返す。同じキーを2契約が使えば必要数1件・用途2件。決済済みCFは用途から外す。 |
+| `createTrade, updateTradeDraft, previewTrade, commitTrade, getTradeVersion` | 規約エラーの下書きは修正できる。確定版の端数期規約は `terms.float_leg.stub_rate_rule` で照会する。3Mの各変動期の `payments[].observations[]` に `tenor, index_value_date, index_maturity_date` を返す。既存の `applied_from, applied_to, due_at` は引き続き適用期間と期限を表す。変動額はnull、固定額は符号付き。旧ON入力の省略項目を操作受付の照合内容に追加しない。 |
+| `previewFixingRequirements`（PV） | キーは（指数・テナー・観測日）。`items[].uses[]` は実績・予測・不足のいずれも3Mなら `index_value_date, index_maturity_date` の両方を日付で返し、ONなら両項目を省略する。`from_date, to_date, days` は利息の適用区間と日数を返す。同じキーを2契約が使えば必要数1件・用途2件。決済済みCFは用途から外す。 |
 | `confirmPv, startPv` | `ACTUAL` だけなら割引のみの市場でも確認できる。対応する実績版を評価用集合に固定する。`FORECAST` ならSYN-TERM／3Mの構成を要求し、不在なら422 `MISSING_CURVE` に指数とテナーを返す。期限到来済みの不足は422 `MISSING_FIXING` に用途付きの行を返す。いずれの422でも条件・ジョブの増分0件。成功時は確認で得たcontext_idから起動する。 |
-| `getPvResults` と同一条件再実行 | 各変動CFの `observations[]` に契約のU,Vを同名で返す。`next_business_date` は観測日の翌指数営業日。`FORECAST` の `forecast_from_date, forecast_to_date` はU,Vで、当時の `forecast_artifact_id, build_attempt_id` を返す。`ACTUAL` はこの4項目がnull、`fixing_version_id` から入力元をたどれる。各CFの `discount_artifact_id, discount_factor, discounted_amount` は割引側の根拠。元ジョブから再実行するときは固定した集合・市場・取引・評価ロジック版を読む。 |
+| `getPvResults` と同一条件再実行 | 3Mの `observations[]` は実績・予測とも `index_value_date, index_maturity_date` に契約のU,Vを返す。ONではこの2項目はnull。`next_business_date` は観測日の翌指数営業日。`FORECAST` の `forecast_from_date, forecast_to_date` はU,Vで、当時の `forecast_artifact_id, build_attempt_id` を返す。`ACTUAL` はこの4項目がnull、`fixing_version_id` から入力元をたどれる。各CFの `discount_artifact_id, discount_factor, discounted_amount` は割引側の根拠。元ジョブから再実行するときは固定した集合・市場・取引・評価ロジック版を読む。 |
 
-3Mの観測方式と日数方式は取引が指定した公開参照版から取得する。ON観測と段階1の割引債には追加の日付を必須にしない。実装時はFastAPIから生成したOpenAPI型で上表の入力と応答を型検査する。[契約観測の保存](data_model.md#前決めirsの保存と移行)・[時点別の受入値](acceptance.md#前決めirsの実装と検算)
+3Mの観測方式と日数方式は取引が指定した公開参照版から取得する。段階1の割引債の観測配列は空。実装時はFastAPIから生成したOpenAPI型で上表の入力と応答を型検査する。[契約観測の保存](data_model.md#前決めirsの保存と移行)・[時点別の受入値](acceptance.md#前決めirsの実装と検算)
 
 ## マルチCSAと先物のAPI
 
