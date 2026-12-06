@@ -523,6 +523,57 @@ oneOf:
 
 FRA対応の新しい公開PRICING版（設定キー `JPY_TERM_LINEAR`）は `rules.models` で `IRS → TERM_IRS, FRA → FRA_ISDA_START` を指定する。前者はSYN-TERM／3Mの前決め契約用。不足プレビューと条件確認で各取引に適合するモデルを検査し、実行と結果表示でも固定した設定の同じモデルを使う。単一モデルの旧設定版もその対応商品で使える。旧TERM_IRS設定でFRAを選んだ場合、又はJPY_TERM_LINEARでDISCOUNT_BONDやSYN-ON／ONの後決めIRSを選んだ場合は、単独でも対応商品との混在でも不足プレビュー・条件確認ともに422 `INVALID_SETTING`。市場・参照候補と取引版を解決したら、各取引版の商品・指数規約がモデルの対象かを参照版同士の一致検査より先に判定する。条件・ジョブの増分は0件。OpenAPIでは取引・結果を商品別に型付けし、必要Fixingの用途にFRA_SETTLEMENTを加える。[契約・結果の保存](data_model.md#fraの契約と精算明細の保存)・[試験時計と期待額](acceptance.md#fraの実装と検算)
 
+### 固定利付債の登録と評価
+
+次は円建て・円担保の受渡済み買い。ref_idは公開したJPY_BOND v1の実IDに置き換える。`notional` は額面、`coupon_rate` は年率小数。初期プロファイルが提供する信用規約はZ_SPREADで、合成発行体の元利金を評価する。
+
+```json
+{
+  "product": "FIXED_BOND", "ref_id": "00000000-0000-4000-8000-000000000002",
+  "trade_date": "2025-01-02", "effective_from": "2025-01-02T00:00:00+09:00",
+  "book_key": "SYN-BOOK-1", "cf_ccy": "JPY", "collateral_ccy": "JPY", "notional": "1000000",
+  "terms": {
+    "side": "BUY", "issuer_key": "SYN-ISSUER", "credit_rule": "Z_SPREAD",
+    "settlement_date": "2025-01-02", "redemption_amount": "1000000", "coupon_rate": "0.04",
+    "consideration": {"kind": "AMOUNT", "amount": "1000000"},
+    "coupon_schedule": {"start": "2025-01-02", "end": "2025-04-02", "frequency": "TERM", "rule_key": "SYN-360-P0"}
+  }
+}
+```
+
+| 操作・型 | 入出力と判定 |
+|---|---|
+| 作成・更新 | FIXED_BONDは商品固有条件を要求・版応答ともterms内に置く。トップレベルのside、issuer_key、settlement_date、purchase_amount等の旧割引債専用キーは同値・nullでも422 INVALID_FIELD（そのキー）。無効な方向はterms.side、未知の対価種別はterms.consideration.kind。方向はBUY／SELL。額面・率・金額・価格の入力はすべて有限なASCII十進文字列（符号・指数可、numeric保存範囲内）。JSON数値・全角・NUL・未知キーは作成／PATCHで該当パスの422。部分入力の作成201、更新200。PATCHの省略は保持、nullは入力解除。consideration.kindを変更する場合は元の種別専用の値を捨てて新しい組を保存する。共通のdraft_token競合409・X-Operation-Id再送を適用する。 |
+| 確定可能なconsideration | OpenAPIはkindで識別し、AMOUNTはamount、DIRTY_PRICEはdirty_price、CLEAN_PRICEはclean_priceとagreed_accruedを必須とする。単位はamountだけ原通貨、他はすべて額面100当たり。完備した型の他種別キーは禁止。部分型で保存した下書きもプレビュー・直接コミットで同じ分岐を検査する。合意済み経過は0・負値も明示できる。合意経過は評価日時点の経過利息から補完しない。 |
+| プレビュー・直接コミット | 公開参照版のブック・通貨・発行体・規約を照合する。未登録発行体はterms.issuer_key、無効な信用規約はterms.credit_rule、非正の額面・償還額はnotional／terms.redemption_amount、欠落・不正な利率はterms.coupon_rate。対価の不足・混入はterms.consideration以下の該当キー、換算後非正はterms.consideration。規約外の日数方式・日程規則はterms.coupon_schedule.rule_key。権利落ちはterms.ex_coupon（省略又はNONEが有効）、支払遅延はterms.coupon_schedule.payment_lag_business_days（省略又は0）。不適格は422 INVALID_FIELD。 |
+| 日程 | coupon_schedule.start,endは未調整日、frequencyはTERM又は1M・3M・6M・1Y、ロール・スタブはIRSの日程規約。参照規約で境界と入力受渡日を調整する。未調整開始≧終了、調整後の空・逆転期間はterms.coupon_schedule.end、約定日が入力又は調整後の受渡日より後、又は調整受渡日が調整満期を過ぎればterms.settlement_dateで422。 |
+| プレビュー200・コミット200・確定版照会200 | 同じ取引版、terms、計算済み代金resolved_consideration_amount・調整受渡日resolved_settlement_dateを返す。coupon_periods[]は全期間のperiod_no、未調整始終日（unadjusted_start,unadjusted_end）、調整始終日（start_date,end_date）、payment_date、coupon_amount（保有者側）を持つ。payments[]は取引の契約受払をpayment_date,event_key,payment_no順に返す。BOND_COUPONのlegはCOUPON・period_noは元の期番号、BUY_SETTLEとREDEEMは両方null。各行に版ID・キー・番号・未調整日・支払日・通貨・符号付きamount・空のobservations[]がある。契約上の金額・率・価格は十進文字列。下書きの未生成日程は空配列、解決前の派生値はnull。 |
+| 不足プレビュー・条件確認 | 通常PVではJPY_BONDのref_id・適格な取引版・同じ参照版のBUILD／PRICING／EXECUTIONを指定する。参照版はlistRefSetsで選び、LATESTにはgetRefSetのscopes[].scope、EXPLICITにはロック済みmarket_idを渡す。初期の価格設定JPY_FIXED_BONDはFIXED_BONDにモデルFIXED_BOND_Zを割り当てる。他商品との混在や旧モデルを選ぶと両操作で422 INVALID_SETTING。正しい設定で固定債だけを選べば不足プレビュー200、実績・予測・不足すべて0、items=[]。確認ではPVとDirtyに必要な発行体・通貨・担保の採用構築物を照合し、不足なら422 MISSING_CURVE、条件・ジョブ増分0。成功は200、空のFixing集合を固定し、startPvは202。 |
+| 結果・再実行 | getPvResultsの固定債items[].modelは成功・失敗ともFIXED_BOND_Z。成功時のbond_priceはsettlement_date=t, unit=PER_100, clean, accrued, dirty, accrued_observations=[]、固定債用discount_artifact_idは価格の発行体構築物（償還後null）。cashflows[]は残存する取引支払だけで、契約のleg・期間をleg・periodとして返し、observations=[]。割引構築物ID・係数・金額・PV寄与を各行に返す。旧割引債のbond_priceには固定債用discount_artifact_idを追加しない。評価数値は丸め前のJSON数値。失敗単位はpv=null, bond_price=null, cashflows=[]と診断。replayJobは元の取引版・市場版・集合・設定・ロジックを使う。 |
+
+確定可能な `terms.consideration` に適用するOpenAPI 3.1の形を示す。各金額の文字列には上記の十進検証を適用する。下書き用部分型のnullは該当キーを解除し、版応答では解除したキーを省略する。
+
+```yaml
+type: object
+required: [kind]
+properties:
+  kind: {type: string}
+  amount: {type: string}
+  dirty_price: {type: string}
+  clean_price: {type: string}
+  agreed_accrued: {type: string}
+additionalProperties: false
+oneOf:
+  - properties: {kind: {const: AMOUNT}, dirty_price: false, clean_price: false, agreed_accrued: false}
+    required: [amount]
+  - properties: {kind: {const: DIRTY_PRICE}, amount: false, clean_price: false, agreed_accrued: false}
+    required: [dirty_price]
+  - properties: {kind: {const: CLEAN_PRICE}, amount: false, dirty_price: false}
+    required: [clean_price, agreed_accrued]
+```
+
+基準例の契約受払は01-02のBUY_SETTLE −1000000、04-02のBOND_COUPON +10000とREDEEM +1000000（各payment_no=1）。03-03の結果は後二者だけで、割引係数は各0.98、PV寄与は9800・980000。価格を取引の売買方向にかかわらず照合できる。[評価規約](valuation.md#固定利付債の受渡と価格)・[固定利付債の受入](acceptance.md#固定利付債の実装と検算)
+
 ## マルチCSAと先物のAPI
 
 すべて既存の `/api/v1` 配下。市場取込、採用、下書き、構築・QA・ロック、取引コミット、PV確認・起動・結果取得の経路を共用する。追加項目は商品・構成の判別子で型を選ぶ。FX取引の通貨・名目はペアと基準通貨額、先物の通貨・数量は契約仕様版と枚数から解決する。単一通貨商品の名目入力は従来の契約に従う。
