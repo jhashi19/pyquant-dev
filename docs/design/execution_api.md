@@ -333,6 +333,7 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | 各観測の項目 | 応答と画面での照合 |
 |---|---|
 | `index_id, tenor, observation_date, from_date, to_date, days, rate` | 使用した指数と対象日、この明細に適用した半開区間・暦日数、計算で使った年率小数（JSON数値）。経過利息は価格表示用受渡日までの適用分 |
+| `next_business_date, due_at` | 元の観測日の翌指数営業日と、契約観測に固定した公表期限（時差付き）。適用区間を経過分に切り詰めても両値を維持する |
 | `index_value_date, index_maturity_date` | 3Mでは実績・予測とも契約で固定した指数価値日Uと満期Vを日付で返す。ONの結果では両方null |
 | `status=ACTUAL, fixing_version_id` | 当該評価の固定集合の版ID。`getFixingVersion` でその版の情報源、手入力又は原CSVの `import_id,row_no` を取得する。予測用項目はnull |
 | `status=FORECAST, forecast_artifact_id, build_attempt_id, forecast_from_date, forecast_to_date` | 固定市場の指数別予測曲線の構築物ID、その生成試行（`build_attempt_id`）と、Q比を照会した元の指数区間。`fixing_version_id` はnull。予測区間と適用区間はスタブや経過利息で異なり得る |
@@ -621,15 +622,19 @@ oneOf:
 
 | 操作 | 契約 |
 |---|---|
-| createTrade／updateTradeDraft | 作成201・更新200。親の共通項目とtermsの区別、8つの旧割引債用トップレベルキーの拒否と応答での省略、対価種別切替・明示null、draft_tokenと操作ID再送は[固定利付債のAPI](#固定利付債の登録と評価)に従う。spreadは年率小数の有限ASCII十進文字列で、0・負値・符号・指数表記を許す。空文字・JSON数値等は保存時に422 terms.spread。coupon_rateは送信時に値がnullでも422 terms.coupon_rate。未知のキーはそのパスで422。 |
+| createTrade／updateTradeDraft | 作成201・更新200。親の共通項目とtermsの区別、8つの旧割引債用トップレベルキーの拒否と応答での省略、対価種別切替・明示null、draft_tokenと操作ID再送は[固定利付債のAPI](#固定利付債の登録と評価)に従う。spreadは年率小数の有限ASCII十進文字列で、0・負値・符号・指数表記を許す。空文字、改行、JSON数値、PostgreSQLのnumericに保存できない値は保存時に422 terms.spread。coupon_rateは送信時に値がnullでも422 terms.coupon_rate。未知のキーはそのパスで422。 |
 | previewTrade／commitTrade | 部分入力は下書きに保存できる。両操作は未入力spread、未知指数、未登録テナーをそれぞれterms.spread、terms.index_id、terms.tenorで422 INVALID_FIELD。3Mの頻度はTERM又は3M、端数期はterms.stub_rate_rule=REGULAR_TENOR必須、通常期は指定可。ONの頻度はTERM・1M・3M・6M・1Y、stub_rate_ruleは省略又はnull。未調整日程のロール・スタブはIRSと同じ。規約不一致はterms.coupon_schedule.rule_key、不適格な頻度はterms.coupon_schedule.frequency、0以外の支払遅延はterms.coupon_schedule.payment_lag_business_days。terms.lookback・terms.observation_shift・terms.lockoutはそれぞれ省略・null・整数0を許す。422で版とトークンを保持する。 |
 | previewTrade／commitTrade／getTradeVersion | 3操作の確定可能な応答は同じterms、resolved_settlement_date、resolved_consideration_amount、全coupon_periods[]、契約payments[]。解決済みの権利落ちNONE・遅延0と観測調整3項目の0を返す。coupon_periods[]は固定債と同じ未調整日・調整日・支払日・期番号を持ち、coupon_amountはnull。契約観測と算式の項目は下記に従う。帰属する利息のpayments[]はevent_key=FLOATING_BOND_COUPON、amount=null、leg=COUPON、period_noは元の期番号。解決済み代金と既知の支払額には固定債と同じ正規化十進文字列を使う。償還・対価は契約どおりの符号を持ち、leg・period_noはnull、observations=[]。内部の期間FK列を公開しない。 |
 | previewFixingRequirements／confirmPv | 時点に適格な取引・市場と公開設定を解決し、商品のモデル適合、ref_idの相互一致の順に検査する。JPY_FLOATING_BONDのrules.modelはFLOATING_BOND_Zで両観測方式に共通。旧価格設定や他商品との混在は422 INVALID_SETTING。プレビューは200でキーごとに全用途を返す。確認は必須実績不足を用途付きで422 MISSING_FIXING、次に必要な予測曲線不足を422 MISSING_CURVE（index_id,tenor）、発行体不足を固定債と同形式の422にする。いずれも条件・ジョブ増分0。成功は確認200、startPvは202。 |
 | getPvResults／replayJob | モデル名は成功・失敗ともFLOATING_BOND_Z。取引CF・債券価格は同じ公開試行から返す。失敗単位はpv=null, bond_price=null, cashflows=[]と診断。通常PVの確認後に判明する非正の複利因子・曲線範囲外は取引別の失敗。全件計算失敗はUNIT_ERRORS。元条件再実行は元の取引版・参照版・市場・Fixing集合・設定・ロジックを使用する。 |
 
-各期のobservations[]にtrade_version_id、period_no、observation_no、index_id、tenor、observation_date、next_business_date、due_at、applied_from、applied_toを観測番号順に返す。index_value_dateとindex_maturity_dateは3Mで日付、ONでnull。帰属する変動利息のpayments[]にも同一の観測を返す。coupon_periods[].formulaは前決めが「N × (L ＋ spread) × ACT/360」、後決めが「N × (複利因子 − 1 ＋ spread × ACT/365F)」。payments[].formulaは変動利息でその先頭に「符号 × 」を付け、償還・対価でnullとする。
+**下書きの検証時点**　createTradeとupdateTradeDraftはstub_rate_ruleに文字列又はnull、lookback・observation_shift・lockoutに厳密なJSON整数又はnullを許す。各欄の省略は作成時に未入力、PATCHでは保持、明示nullは入力解除。型違い（調整欄のtrue・0.0・"0"を含む）やNULは保存時に422 INVALID_FIELDで当該terms配下のパスを返す。規約適合はpreviewTradeと直接のcommitTradeで同じ検査を行う。例えばstub_rate_rule="OTHER"、ONにREGULAR_TENOR、調整欄の整数1は下書きとして保存でき、両操作で当該欄の422となる。失敗したPATCHでは入力・トークンを保持する。
 
-確定版termsの指数部分に使うOpenAPI 3.1の分岐を示す。期限・端数期は確定検証で判定する。下書きでnullのstub_rate_ruleは解除を表し、確定版で未指定なら省略する。
+**下書き照会**　DRAFTのgetTradeVersionは保存した入力を返す。coupon_periodsとpaymentsは空配列、resolved_consideration_amountとresolved_settlement_dateは明示null。ex_coupon・支払遅延・観測調整の省略欄に既定値を補わない。プレビューは読み取り専用で、成功後に再照会しても同じ下書きとなる。プレビュー成功応答と確定済みの版では上表の解決値を返す。
+
+契約のcoupon_periods[].observations[]の各行はtrade_version_id、leg="COUPON"、period_no、observation_no、index_id、tenor、observation_date、next_business_date、due_at、applied_from、applied_to、index_value_date、index_maturity_dateを必須キーとし、観測番号順に返す。末尾2項目は3Mで日付、ONで明示null。帰属する変動利息のpayments[]にも同一の観測を返す。coupon_periods[].formulaは前決めが「N × (L ＋ spread) × ACT/360」、後決めが「N × (複利因子 − 1 ＋ spread × ACT/365F)」。payments[].formulaは変動利息でその先頭に「符号 × 」を付け、償還・対価でnullとする。
+
+確定版termsの指数部分に使うOpenAPI 3.1の分岐を示す。spreadのpatternはPydantic v2の既定エンジンでも使用する。OpenAPIのnotで末尾改行を含む字句を除き、サーバーは既存の十進文字列の全体一致とnumeric範囲検査を使う。期限・端数期は確定検証で判定する。下書きでnullのstub_rate_ruleは解除を表し、確定版で未指定なら省略する。
 
 ```yaml
 oneOf:
@@ -638,14 +643,14 @@ oneOf:
     properties:
       index_id: {type: string, const: SYN-TERM}
       tenor: {type: string, const: 3M}
-      spread: {type: string, pattern: '^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[Ee][+-]?[0-9]+)?(?![\s\S])'}
+      spread: {type: string, pattern: '^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[Ee][+-]?[0-9]+)?$', not: {pattern: '[^0-9Ee.+-]'}}
       stub_rate_rule: {type: string, const: REGULAR_TENOR}
   - type: object
     required: [index_id, tenor, spread]
     properties:
       index_id: {type: string, const: SYN-ON}
       tenor: {type: string, const: "ON"}
-      spread: {type: string, pattern: '^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[Ee][+-]?[0-9]+)?(?![\s\S])'}
+      spread: {type: string, pattern: '^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[Ee][+-]?[0-9]+)?$', not: {pattern: '[^0-9Ee.+-]'}}
       stub_rate_rule: false
 ```
 
@@ -653,11 +658,19 @@ oneOf:
 
 | 成功結果の観測の位置 | 表示する範囲と根拠 |
 |---|---|
-| cashflows[].observations | COUPONだけを変動利息CFに載せる。償還・対価は空配列。全CFにleg・periodがあり、内部のperiod_noは省略する。利息に発行体割引構築物と計算済み金額・PV寄与を返す。 |
+| cashflows[].observations | COUPONだけを変動利息CFに載せる。償還・対価は空配列。各CFにleg・periodを返す。CF内の観測は共通の評価観測型で、period・observation_noは省略し、契約の観測番号順に並べる。内部のperiod_noもCF・観測の両方で省略する。利息に発行体割引構築物と計算済み金額・PV寄与を返す。 |
 | bond_price.price_only_observations | BOND_PRICEだけを載せる変動債専用の必須配列。帰属利息と共有する全期分は上のCFでたどれる。価格だけに使った期間がなければ[]。他商品ではキーを省略する。 |
-| bond_price.accrued_observations | ACCRUEDの適用区間だけを返す。価格の2配列ともperiod・observation_no付き、期番号・観測番号順。年率・days、ACTUALのfixing_version_id、FORECASTの構築物・生成試行・元の照会区間は[共通の観測明細](#計算公開照会)で定める表現に従う。結果内の指数価値日・満期は3Mで日付、ONで両方null。 |
+| bond_price.accrued_observations | ACCRUEDの適用区間だけを返す。価格の2配列ともperiod・observation_no付き、期番号・観測番号順。年率・days、ACTUALのfixing_version_id、FORECASTの構築物・生成試行・元の照会区間は[共通の観測明細](#計算公開照会)で定める表現に従う。3配列の各観測にはnext_business_date・due_atを含む共通型の全項目を返す。index_value_date・index_maturity_dateは3Mで日付、ONで明示null。価格の2配列に加える識別項目はperiod・observation_noで、period_noは省略する。 |
 
-bond_priceは固定債と同じ価格日・価格3値・PER_100・発行体のdiscount_artifact_idを持つ。償還済みは構築物IDがnull、両配列は[]。価格に使う元利金が残る限り、取引の利息CFが0行でも価格用の割引・予測・実績を照合できる。[登録から再実行までの受入手順](acceptance.md#変動利付債の実装と検算)
+**債券の結果型**　OpenAPI 3.1ではPvUnitをmodelで分岐するoneOfで表す。成功時のbond_priceはsettlement_date、clean、dirty、accrued、unit=PER_100、accrued_observationsを共通の必須キーとし、商品別の追加キーは下表に従う。「省略」は当該プロパティをfalseスキーマとして禁止し、nullの送出も拒否する。失敗はどのモデルでもbond_priceが明示nullとなる。
+
+| 成功単位のmodel | bond_price.discount_artifact_id | bond_price.price_only_observations | bond_price.accrued_observations |
+|---|---|---|---|
+| DISCOUNT_BOND_Z | 省略 | 省略 | 必須、空配列 |
+| FIXED_BOND_Z | 必須、発行体構築物のUUID又は償還済みのnull | 省略 | 必須、空配列 |
+| FLOATING_BOND_Z | 必須、同じ規約 | 必須、BOND_PRICEの配列 | 必須、ACCRUEDの配列 |
+
+変動債の償還後は両配列が空になる。価格に使う元利金が残る限り、取引の利息CFが0行でも価格用の割引・予測・実績を照合できる。[登録から再実行までの受入手順](acceptance.md#変動利付債の実装と検算)
 
 ## マルチCSAと先物のAPI
 
