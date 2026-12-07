@@ -301,7 +301,7 @@ Fixing取込では、行エラーの原文と診断を残し、`normalized_value
 | 保存先 | キーと整合性 |
 |---|---|
 | `trade_version, fra_terms` | 親の商品CHECKにFRAを加える。FRAのCOMMITTED／SUPERSEDEDでは `side IS NOT NULL AND side IN ('BUY','SELL')`、割引債用の `issuer_key, payment_rule, settlement_date, maturity_date, redemption_amount, purchase_amount` はすべてNULLとする。`fra_terms` は取引版IDを主キーとし、商品をFRAに固定した複合FKで親に結ぶ。部分入力を `fra_terms.entered_terms`（jsonb）で保持し、PATCHの明示nullはその項目を未入力に戻す。確定時は親のsideに加えて、子の未調整開始・終了日、固定年率、指数、テナー、規約キー、精算方式の正本列をすべて必須とする。確定版の照会・復元・評価は原入力JSONがNULLでもこの正本から行う。 |
-| `payment` | `amount IS NULL` を許すのはIRS変動利息とFRA精算で、これらは必ずNULL。FRA_SETTLEMENTには行CHECKで `payment_no=1 AND leg IS NULL AND period_no IS NULL` を課す。BEFORE INSERT OR UPDATEトリガーは親取引版を共有ロックして商品を読み、FRA_SETTLEMENTをFRAに限り許可し、FRA取引版への他のイベントも拒否する。親の商品を変更する更新でも既存支払と同じ対応を検査する。既存のIRS期間FKはIRSの両脚に適用する。 |
+| `payment` | FRAまでの移行ではIRS変動利息とFRA精算で `amount IS NULL` を必須とし、他イベントは既知額を持つ。FRA_SETTLEMENTには行CHECKで `payment_no=1 AND leg IS NULL AND period_no IS NULL` を課す。BEFORE INSERT OR UPDATEトリガーは親取引版を共有ロックして商品を読み、FRA_SETTLEMENTをFRAに限り許可し、FRA取引版への他のイベントも拒否する。親の商品を変更する更新でも既存支払と同じ対応を検査する。既存のIRS期間FKはIRSの両脚に適用する。 |
 | `fra_reset` | 取引版IDが主キー兼 `fra_terms` へのFK。非NULLのイベントキー・支払番号はCHECKでFRA_SETTLEMENT・1に固定し、取引版IDを含む複合FKで `payment` に結ぶ。`observation_date, next_business_date, index_value_date, index_maturity_date, due_at` は必須、O<翌営業日<U<V。Fixingの業務キーは同じ取引版IDでJOINした `fra_terms.index_id, fra_terms.tenor, fra_reset.observation_date` から得る。 |
 | `pv_cf, pv_fra_observation` | 観測子表の主キー兼FKはCFの（job・attempt・trade・結果通貨・イベント・支払番号）。CHECKで `event_key='FRA_SETTLEMENT' AND payment_no=1`。`rate, settlement_denominator` はともに `finite_float NOT NULL`、分母は正。実績は集合ID＋版IDの集合員FK（MATCH FULL）、予測は構築物IDのFKを使い、どちらか一方を必須とする。挿入・更新時はCFの取引版が当該単位・コンテキストの取引版と一致することを検査する。その取引版の上記JOINを使い、実績なら当該集合かつ同じ指数・テナー・O、予測なら固定市場の同じ指数・テナーの採用構築物であることを照合する。 |
 
@@ -331,12 +331,29 @@ FRA移行後の次の未使用番号で追加する。001〜007と先行商品�
 | 合意対価 | 種別AMOUNT/DIRTY_PRICE/CLEAN_PRICEに対し、確定時は順に金額のみ、Dirtyのみ、Cleanと合意済み経過利息のみを非NULLとする。0の合意経過も値として保持。種別・全必須列の非NULLと正の換算後代金を検査し、原値から十進数で再計算した値が親のpurchase_amountと一致することを要求する。 |
 | `fixed_bond_period, payment` | 期間PKは（取引版ID, period_no）。未調整・調整後の両境界、支払日、保有者側クーポン額は必須。期間番号は1から連番、調整後の始期<終期=支払日、隣接境界が一致する。期間の取引版IDはfixed_bond_termsへのFK。支払は既存PK（取引版ID,event_key,payment_no）を使う。固定債のBUY_SETTLEは常に1件、REDEEMは帰属する場合に1件で各payment_no=1。BOND_COUPONは帰属する期ごとに作り、初版のpayment_noは元の期番号とする。固定債のpayment.leg,period_noは両方NULLとして既存IRS期間FKを保つ。利息行の対応は新しいpayment.bond_period_noと（取引版ID,bond_period_no）→fixed_bond_periodの複合FKで保証し、版・期間ごとに利息支払を高々1行とする。 |
 | 確定と不変性 | paymentの行CHECKはBOND_COUPONだけbond_period_no必須、それ以外はNULL。親商品を照合し、固定債で許すイベントをBUY_SETTLE・BOND_COUPON・REDEEMに限定し、BOND_COUPONを他商品に書き込む操作も拒否する。親の商品を変更するときも既存支払を照合する。各支払のunadjusted_dateは順に入力受渡日・該当期のunadjusted_end・coupon_schedule.endと一致させる。親を挿入・更新してCOMMITTED／SUPERSEDEDにするとき、必須列、参照版から再計算した全期間と調整受渡日、支払キー・日付・符号付き金額・通貨の集合を完全一致で照合する。元利金はP>sだけ、対価は必ず1件、固定債の全支払は既知金額。子行の挿入・更新・削除時は親版をロックしてDRAFTであることを検査し、確定・旧版化と競合する後書きを防ぐ。 |
-| `unit_result, pv_cf` | 価格は既存の同一試行・取引・結果通貨のsettlement_date, clean, dirty, accruedに保存する。固定債用に価格算定で採用した発行体構築物を指す price_discount_artifact_id（nullable FK→artifact）を追加。固定債の成功時は価格日=tで3値は有限・必須、残存元利金が価格にあれば当該IDも必須、償還済みはNULLで3値0。CFは残存する取引帰属行だけを契約支払に結び、同じ取引版・支払日・金額を要求する。利息・償還は指定発行体の採用構築物、対価は同じ固定市場の基準構築物に照合し、正の有限な係数を保存する。pv_cfには行CHECK `discount_factor > 0` を加える。unit_resultの書込み時に取引版の商品を引き、固定債以外はprice_discount_artifact_id IS NULL、固定債の非NULL値は上記の市場・発行体・通貨・担保・親IDと照合する。固定債にはCF観測・経過観測を作らない。 |
+| `unit_result, pv_cf` | 価格は既存の同一試行・取引・結果通貨のsettlement_date, clean, dirty, accruedに保存する。固定債用に価格算定で採用した発行体構築物を指す price_discount_artifact_id（nullable FK→artifact）を追加。固定債の成功時は価格日=tで3値は有限・必須、残存元利金が価格にあれば当該IDも必須、償還済みはNULLで3値0。CFは残存する取引帰属行だけを契約支払に結び、同じ取引版・支払日・金額を要求する。利息・償還は指定発行体の採用構築物、対価は同じ固定市場の基準構築物に照合し、正の有限な係数を保存する。pv_cfには行CHECK `discount_factor > 0` を加える。unit_resultの書込み時に取引版の商品を引き、割引債・IRS・FRAはprice_discount_artifact_id IS NULL、固定債と後続の変動利付債の非NULL値は上記の市場・発行体・通貨・担保・親IDと照合する。固定債にはCF観測・経過観測を作らない。 |
 | 試行終端 | 評価runの終端更新前に、完了・一部失敗ではNEW.published_attempt_id、FAILED／ALL_UNITS_FAILEDでは非NULLを要求したOLD.current_attempt_idを対象試行とする。evaluation.context_idからcontext_memberを起点に、固定債の全対象について同一ジョブ・対象試行・取引・版・結果通貨に一致するunit_resultが各1行あることを検査する。欠落・対象外行・不整合は終端更新を拒否する。成功なら上記の価格1組・契約から求めた残存CF集合、失敗ならpvと価格列・価格構築物はNULL、正式CF0件が必要。価格のみに寄与する期間は保存済みの取引版・価格日・価格構築物から照会できる。旧試行の価格やCFは充足判定から除く。 |
 
 **契約額の再計算**　プレビュー、直接コミット、DBの確定トリガーは同じ十進規約を使う。利息の積 N×K×日数を正確に求め、その絶対値÷360を既約分数にする。分母の素因数が2と5だけなら有限小数を正確に保存する。それ以外は商の先頭の非ゼロ桁から34桁を残す位置に合わせ、整数の商qと余りr、正の除数bを求める。2r>b、又は2r=bかつqが奇数のときだけqを1増やし、小数点と符号を戻す。DBでも整数の除算・剰余で比較する。PostgreSQLのnumericの通常除算・roundによる桁数決定は使わない。合意対価の和・積と100による十進2桁シフトは正確に行う。不要な末尾ゼロを除いても積・計算結果がnumeric保存範囲外なら、プレビュー／直接コミットは利息で422 `terms.coupon_rate`、対価で422 `terms.consideration`。DB直書きで同じ不整合を確定しようとした場合もトランザクションを拒否する。
 
 段階1の割引債の結果・入力には固定債専用列を要求しない。旧ダンプで割引債・IRS・FRAの元条件を、新ダンプでは固定債の原入力形式・期間・割引根拠・価格を復元して照合する。[実PostgreSQLの受入](acceptance.md#固定利付債の実装と検算)
+
+### 変動利付債の契約観測と評価明細の保存
+
+固定利付債の移行後に次の未使用番号で追加する。既存の割引債・固定利付債・IRS・FRAの契約と試行を元のキーで読めることを旧ダンプ移行で照合する。固定利付債で定義した親の債券条件、受渡代金の十進演算、期間生成、発行体構築物の照合を共用する。[固定利付債の保存規約](#固定利付債の条件期間と価格の保存)
+
+| 保存先 | キー・検査と書込み時点 |
+|---|---|
+| trade_version, floating_bond_terms | 新商品FLOATING_BONDの親CHECKは固定利付債と同じ必須列、正の額面・代金・償還額、入力・調整受渡日の検査を使う。子のPKは取引版ID、商品定数との複合FKで親に結ぶ。下書きの部分入力、確定時の未調整日程・規約・権利落ちNONE・信用規約・対価3形式の原値に加え、index_id, tenor, spread（amount_value）、stub_rate_ruleと観測規約を保存する。参照版とこの正本から、entered_termsがNULLでも確定・旧版を照会できる。 |
+| floating_bond_period, floating_bond_observation | 期間は（取引版ID, period_no）がPK、当該条件にFK。未調整・調整後の境界、支払日を全期保存。観測は期間FK＋observation_noがPK。条件表の（取引版ID,index_id,tenor）を一意とし、観測の複合FKで同版の指数・テナーに結ぶ。各行はO、翌指数営業日、期限と適用始終日を持つ。3Mは各期1行・番号1、U,V必須、O<翌営業日<U=A、U<V、適用区間は[A,B)。ONはU,VともNULL、O≦適用開始<適用終了≦翌営業日。日程・公表期限・全期の連続かつ重複しない被覆を参照版と照合する。売手帰属の期も保存する。 |
+| payment | 変動債に許すイベントはBUY_SETTLE、REDEEM、FLOATING_BOND_COUPON。前二者の番号・日付・金額・符号は固定債と同じ。変動利息は帰属する期ごとに1件でamount IS NULL、初版のpayment_noは元の期番号。新しいfloating_bond_period_noはこのイベントだけ非NULL、期間への複合FKと版・期間の一意制約を持つ。IRS用のleg,period_noと固定債用bond_period_noはNULL。既存の金額CHECKにこの未定額分岐を追加する。 |
+| 契約確定 | 条件・全期間・全観測・支払の書込みは親版ロック下のDRAFT限定。親のCOMMITTED／SUPERSEDEDへの挿入・更新で、全必須正本、実日程、イベント・金額・通貨・帰属の一致を検査する。親商品変更時にも専用イベント・子表の対応を検査。確定・版切替・日程・監査・操作受付は同一トランザクション。 |
+| unit_result, pv_cf | price_discount_artifact_idを使える商品にFLOATING_BONDを追加する。成功時の価格4列と発行体構築物、償還済みのゼロ、取引の残存イベント集合は固定債と同じ。変動利息のpv_cf.amountは公開試行が観測から算出した符号付きの有限額（ゼロ可）。契約のNULLと比較する処理はこのイベントで評価額の検査に切り替える。対価・償還は契約額と一致させる。 |
+| pv_floating_bond_observation | PKは（job_id,attempt_id,trade_id,result_ccy,period_no,observation_no,purpose）。同じunit_resultへのFKと（trade_version_id,period_no,observation_no）の契約観測FKを持ち、結果単位・コンテキストの取引版と一致させる。purposeはCOUPON／BOND_PRICE／ACCRUED。COUPONだけevent_key・payment_noがともに必須、当該期のFLOATING_BOND_COUPONの同一試行pv_cfへの複合FKを持つ。他2用途は両列NULL。年率finite_float NOT NULL、必須の適用始終日、実績の(fixing_set_id,fixing_version_id)又は予測構築物IDを保存する。 |
+
+実績の2列にはMATCH FULLの集合員FK、予測はartifactへのFKとし、実績・予測のちょうど一方を必須にする。実績の集合はコンテキストの集合、版は当該指数・テナー・Oで年率がその正規化値に対応することを照合する。予測は固定市場で採用した同じ指数・テナーの構築物に結ぶ。Qの照会区間は不変の契約観測から（3MはU,V、ONはO,翌営業日）、生成試行はその構築物から復元する。全期のCOUPONとBOND_PRICEは排他。ACCRUEDは当期の全期観測と同じ版・年率を使い、適用区間だけを評価日まで短くする。
+
+評価runの終端更新時には固定債と同じcontext_member起点の検査を行う。完了・一部失敗はNEW.published_attempt_id、全件計算失敗は非NULLのOLD.current_attempt_idを検査する。成功単位ごとに契約・s・tから導いた残存CF、用途別の観測番号・区間の集合と保存行を完全一致させる。利息の取引CFが0件でも価格用観測は検査する。失敗単位は診断付きpv=NULL、価格列・価格構築物NULL、CF・全用途観測0行。対象単位の欠落・別試行の流用・経過用途の欠落では公開更新を拒否する。[復元と試行の受入](acceptance.md#変動利付債の実装と検算)
 
 ## 複数通貨の構築物と先物の清算記録
 

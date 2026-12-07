@@ -98,7 +98,7 @@ I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", no
 
 | 処理・operationId | APIが決めること | 返す識別子・例外 |
 |---|---|---|
-| `confirmPv` | 各締切を含めて取引・Fixing・公開参照版・設定を選ぶ。「最新」は市場日≦評価日、最終観測・ロック≦市場情報締切を満たす候補を市場日、最終観測時刻、ロック時刻、UUIDの降順で選ぶ。明示指定は指定IDを使う。両方式ともロック済み・現在利用可能、市場原点と商品規約の適合、担保・割引曲線、残存CF・経過利息に `FORECAST` がある指数・テナーだけの予測曲線、報告通貨、対象1件以上、生存する評価ワーカーの単一版を検証 | `ContextDetail` に `context_id=C1, requested, resolved_at, trade_set_id=TS1, members=[(T1,V1,JPY)], market_id=M1, fixing_set_id=F0, fixing_count=0, ref_id=R1, build_setting_id=B1, pricing_setting_id=P1, execution_setting_id=E1, eval_logic_id=L1, report_ccy=null, warnings[]`。未ロック・不足は422、確認失敗時はC・Jともに0件 |
+| `confirmPv` | 各締切を含めて取引・Fixing・公開参照版・設定を選ぶ。「最新」は市場日≦評価日、最終観測・ロック≦市場情報締切を満たす候補を市場日、最終観測時刻、ロック時刻、UUIDの降順で選ぶ。明示指定は指定IDを使う。両方式ともロック済み・現在利用可能、市場原点と商品規約の適合、担保・割引曲線、残存CF・債券価格（元利金と経過利息）に `FORECAST` がある指数・テナーだけの予測曲線、報告通貨、対象1件以上、生存する評価ワーカーの単一版を検証 | `ContextDetail` に `context_id=C1, requested, resolved_at, trade_set_id=TS1, members=[(T1,V1,JPY)], market_id=M1, fixing_set_id=F0, fixing_count=0, ref_id=R1, build_setting_id=B1, pricing_setting_id=P1, execution_setting_id=E1, eval_logic_id=L1, report_ccy=null, warnings[]`。未ロック・不足は422、確認失敗時はC・Jともに0件 |
 | `getContext` GET `/contexts/{context_id}` | 確認時の動的指定、時点と解決済み版をIDで照会 | 200で保存済み `ContextDetail`。停止等の現在の注意事項は操作可否と併記し、履歴表示には元の市場・評価版を使う |
 | `startPv` POST `/jobs/pv` | `{context_id:C1}` と `Idempotency-Key`。既存キーを最初に照合し、新規なら未使用C1、M1の停止有無、L1と実行物・依存ロックの一致を親ロック下で再検証 | 初回202でJ1・QUEUED。M2ができてもM1を使う。M1停止又は稼働版の変化は409・J1相当の拒否ジョブ1件。C1はその依頼に消費される |
 | `replayJob` POST `/jobs/{source_job_id}/replays` | 元J1、空の本文、新しい依頼キー。既存キー照合後、元ジョブ行のロック下で状態を検証する。受付済みの終端4状態（COMPLETED、COMPLETED_WITH_ERRORS、FAILED、CANCELLED）だけが対象。保存済みC1とL1を参照し、M1の停止理由を表示 | 元状態が対象外なら409 `SOURCE_JOB_NOT_REPLAYABLE`、`job_id=null,status=null`、新規ジョブ0件。対象状態で元L1・両ハッシュに一致する生存ワーカーが0台なら409・拒否ジョブID。一致すれば202 `{job_id:J3,source_job_id:J1,context_id:C1,status:QUEUED}`。いずれも市場の構築試行は増えない |
@@ -188,7 +188,7 @@ components:
             type: object
             required: [purpose, from_date, to_date, days]
             properties:
-              purpose: {type: string, examples: [COUPON, BUILD, FRA_SETTLEMENT]}
+              purpose: {type: string, examples: [COUPON, BUILD, FRA_SETTLEMENT, BOND_PRICE, ACCRUED]}
               from_date: {type: string, format: date}
               to_date: {type: string, format: date}
               index_value_date: {type: string, format: date}
@@ -377,7 +377,7 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | `createFixingDraft` POST `/fixing-versions` | CSVでは `{import_id,row_no,previous_version_id}`、手入力では `{ref_id,index_id,tenor,observation_date,value,unit,published_at,source,previous_version_id}`。初版は前版null。訂正は現行版IDと必須の `reason` を加える | 201 `{fixing_version_id,version_no,state:DRAFT,draft_token}`。候補行か手入力の一方だけを受け付ける。訂正で業務キーが変わる要求は422。古い前版又は同じ原行にDRAFT／CONFIRMED／SUPERSEDEDがある場合は409と競合対象の版ID。破棄後の作り直しには新しい操作IDと現在の前版を使う |
 | `confirmFixing` POST `/fixing-versions/{id}/confirm`、`discardFixing` POST `/fixing-versions/{id}/discard` | 両方に `draft_token`。確定には `expected_current_version_id`（初版null）。初回確定メモは任意、訂正理由は下書きで保存済み。破棄には理由必須 | 200で版・状態・サーバー時刻。初回確定はCONFIRMED、訂正確定は前版をSUPERSEDEDにする。トークン・前版・状態の競合は409、未来の公表・理由不備は422。`draft_token` は読み込んだ下書きに対する確定・破棄の競合検出に使い、成功時に失効する。入力の修正は理由付き破棄・新規作成で行う。前版が古くなっても破棄でき、同じ原行から新しい現行版を指定して訂正をやり直せる |
 | `previewFixingRequirements` POST `/fixing-requirements/preview` | 副作用のない照会。通常PVは `{purpose:"PV",conditions:{…confirmPvと同じ条件…}}`、構築は `{purpose:"BUILD",market_id,fixing_cutoff}`、保存済みPVは `{purpose:"CONTEXT",context_id}`、What-ifは `{purpose:"WHAT_IF",source_context_id,valuation_date}` で固定済み集合を使う | 200に判定時点と `items[]`（共通型 `FixingRequirement`）。statusはACTUAL／FORECAST／MISSING、usesは取引版・脚・期間・用途又は構築構成に加え、各用途の適用区間・暦日数を持つ。キー数と影響取引件数を別に返す。プレビュー後に通常PVを確認するときは再解決する |
-| `getFixingSet` GET `/fixing-sets/{id}`、`getContext`、`getPvResults` | 集合ID、コンテキストID、ジョブIDで固定済み入力・結果を取得 | 集合のcount・membersは使用可能な確定版。別の要求内訳に予測・不足を表示する。評価結果のCF・経過利息から観測の用途、実績版と原行、又は予測曲線と日付に到達できる |
+| `getFixingSet` GET `/fixing-sets/{id}`、`getContext`、`getPvResults` | 集合ID、コンテキストID、ジョブIDで固定済み入力・結果を取得 | 集合のcount・membersは使用可能な確定版。別の要求内訳に予測・不足を表示する。評価結果のCF・価格専用の利息・経過利息から観測の用途、実績版と原行、又は予測曲線と日付に到達できる |
 | `resolveBuildFixings` POST `/markets/{id}/fixing-set` | DRAFTの `expected_revision, fixing_cutoff, reason?`。構築入力の日程について不足をプレビューしてから選ぶ | 成功200で新しい構築用集合・cutoff・revision、依存構成とQAは再構築対象。必須不足は422とキー・用途（既存集合は維持）、状態・revision不一致は409。ロック済み市場の訂正は複製先で行う。既採用の実績版をすべて引き継ぎ、未充足キーを初めて埋める更新はメモ任意（そのための締切変更を含む）。採用済み版の差替え・除去、締切だけの変更には理由必須。操作・旧新の集合・締切はどちらも監査に残す |
 
 `createMarket` は初回の締切で解決できた実績を構築用集合として下書きに結び、不足キーも返す（実績0件なら空集合）。`startBuild` は選択した構成の必須不足を422で返し、全必須構成の成功とQAをロック条件にする。`listRuns(kind=FIXING_IMPORT)` からは確定レート取込の詳細へ進む。
@@ -547,9 +547,9 @@ FRA対応の新しい公開PRICING版（設定キー `JPY_TERM_LINEAR`）は `ru
 | 確定可能なconsideration | OpenAPIはkindで識別し、AMOUNTはamount、DIRTY_PRICEはdirty_price、CLEAN_PRICEはclean_priceとagreed_accruedを必須とする。単位はamountだけ原通貨、他はすべて額面100当たり。完備した型の他種別キーは禁止。部分型で保存した下書きもプレビュー・直接コミットで同じ分岐を検査する。合意済み経過は0・負値も明示できる。合意経過は評価日時点の経過利息から補完しない。 |
 | プレビュー・直接コミット | 公開参照版のブック・通貨・発行体・規約を照合する。未登録発行体はterms.issuer_key、無効な信用規約はterms.credit_rule、非正の額面・償還額はnotional／terms.redemption_amount、欠落・不正な利率はterms.coupon_rate。必要な対価項目の欠落はterms.consideration以下の該当キー。合意対価の積・換算額がnumeric保存範囲外又は換算額が非正ならterms.consideration、利息の積・計算額が保存範囲外ならterms.coupon_rate。規約外の日数方式・日程規則はterms.coupon_schedule.rule_key。権利落ちはterms.ex_coupon（省略又はNONEが有効）、支払遅延はterms.coupon_schedule.payment_lag_business_days（省略又は0）。不適格は422 INVALID_FIELD。 |
 | 日程 | coupon_schedule.start,endは未調整日、frequencyはTERM又は1M・3M・6M・1Y、ロール・スタブはIRSの日程規約。参照規約で境界と入力受渡日を調整する。未調整開始≧終了、調整後の空・逆転期間はterms.coupon_schedule.end、約定日が入力又は調整後の受渡日より後、又は調整受渡日が調整満期を過ぎればterms.settlement_dateで422。 |
-| プレビュー200・コミット200・確定版照会200 | 同じ取引版、terms、計算済み代金resolved_consideration_amount・調整受渡日resolved_settlement_dateを返す。coupon_periods[]は全期間のperiod_no、未調整始終日（unadjusted_start,unadjusted_end）、調整始終日（start_date,end_date）、payment_date、coupon_amount（保有者側）を持つ。payments[]は取引の契約受払をpayment_date,event_key,payment_no順に返す。BOND_COUPONのlegはCOUPON・period_noは元の期番号、BUY_SETTLEとREDEEMは両方null。payment.bond_period_noは全商品のAPIで省略する。各行に版ID・キー・番号・未調整日・支払日・通貨・符号付きamount・空のobservations[]がある。契約上の金額・率・価格は十進文字列。固定債のresolved_consideration_amount、coupon_periods[].coupon_amount、payments[].amountは指数なし・正符号なしで小数末尾のゼロと不要な小数点を除き、負のゼロを含むゼロを"0"とする。例は"1000000"。3操作とも同じ表記を返す。省略されたterms.ex_couponとterms.coupon_schedule.payment_lag_business_daysはプレビュー・確定・確定版照会でそれぞれ"NONE"・0に解決する。固定債以外の版応答はresolved_consideration_amount、resolved_settlement_date、coupon_periodsの3キーを省略する。下書きの未生成日程は空配列、解決前の派生値はnull。 |
+| プレビュー200・コミット200・確定版照会200 | 同じ取引版、terms、計算済み代金resolved_consideration_amount・調整受渡日resolved_settlement_dateを返す。coupon_periods[]は全期間のperiod_no、未調整始終日（unadjusted_start,unadjusted_end）、調整始終日（start_date,end_date）、payment_date、coupon_amount（保有者側）を持つ。payments[]は取引の契約受払をpayment_date,event_key,payment_no順に返す。BOND_COUPONのlegはCOUPON・period_noは元の期番号、BUY_SETTLEとREDEEMは両方null。payment.bond_period_noは全商品のAPIで省略する。各行に版ID・キー・番号・未調整日・支払日・通貨・符号付きamount・空のobservations[]がある。契約上の金額・率・価格は十進文字列。固定債のresolved_consideration_amount、coupon_periods[].coupon_amount、payments[].amountは指数なし・正符号なしで小数末尾のゼロと不要な小数点を除き、負のゼロを含むゼロを"0"とする。例は"1000000"。3操作とも同じ表記を返す。省略されたterms.ex_couponとterms.coupon_schedule.payment_lag_business_daysはプレビュー・確定・確定版照会でそれぞれ"NONE"・0に解決する。割引債・IRS・FRAの版応答はresolved_consideration_amount、resolved_settlement_date、coupon_periodsの3キーを省略する。変動利付債は下記の契約に従う。下書きの未生成日程は空配列、解決前の派生値はnull。 |
 | 不足プレビュー・条件確認 | 通常PVではJPY_BONDのref_id・適格な取引版・同じ参照版のBUILD／PRICING／EXECUTIONを指定する。参照版はlistRefSetsで選び、LATESTにはgetRefSetのscopes[].scope、EXPLICITにはロック済みmarket_idを渡す。JPY_FIXED_BONDは単一モデルの公開設定で、rules.model="FIXED_BOND_Z"を使う。両操作とも、時点に適格な市場・参照候補・全取引版と公開設定を解決し、対象全体の商品とモデルの適合を検査してから参照版IDの相互一致を検査する。固定債に旧モデル、又はJPY_FIXED_BONDに他商品を単独・混在で選ぶと422 INVALID_SETTING。正しい設定で固定債だけを選べば不足プレビュー200、実績・予測・不足すべて0、items=[]。確認ではPVとDirtyに残る元利金の日付の和集合が空でないときだけ、発行体・通貨・担保に一致する構築物を要求する。元利金が価格にだけ残る場合も対象。償還日当日以降はこの検索と係数照会を省略する。発行体不足は422 MISSING_CURVE・条件／ジョブ増分0。成功は200、空のFixing集合を固定し、startPvは202。 |
-| 結果・再実行 | getPvResultsの固定債items[].modelは成功・失敗ともFIXED_BOND_Z。成功時のbond_priceはsettlement_date=t, unit=PER_100, clean, accrued, dirty, accrued_observations=[]、固定債用discount_artifact_idは価格の発行体構築物（償還日当日以降は明示null）。PvUnit直下のprice_discount_artifact_idは全商品で省略。固定債のcashflows[]は残存する取引支払だけで、各行にleg・periodを必須とし、利息はCOUPON・元の期番号、対価と償還は各null。period_noは固定債の結果CFで省略し、observations=[]。割引構築物ID・係数・金額・PV寄与を各行に返す。旧割引債のbond_priceはaccrued_observations=[]を返し、discount_artifact_idを省略する。評価数値は丸め前のJSON数値。失敗単位はpv=null, bond_price=null, cashflows=[]と診断。replayJobは元の取引版・市場版・集合・設定・ロジックを使う。 |
+| 結果・再実行 | getPvResultsの固定債items[].modelは成功・失敗ともFIXED_BOND_Z。成功時のbond_priceはsettlement_date=t, unit=PER_100, clean, accrued, dirty, accrued_observations=[]、discount_artifact_idは価格の発行体構築物（償還日当日以降は明示null）。PvUnit直下のprice_discount_artifact_idは全商品で省略。固定債のcashflows[]は残存する取引支払だけで、各行にleg・periodを必須とし、利息はCOUPON・元の期番号、対価と償還は各null。period_noは固定債の結果CFで省略し、observations=[]。割引構築物ID・係数・金額・PV寄与を各行に返す。旧割引債のbond_priceはaccrued_observations=[]を返し、discount_artifact_idを省略する。評価数値は丸め前のJSON数値。失敗単位はpv=null, bond_price=null, cashflows=[]と診断。replayJobは元の取引版・市場版・集合・設定・ロジックを使う。 |
 
 **対価の下書き**　作成・PATCHは要求中のキーを検証してから保存する。種別と異なるキーは値がnullでも、そのキーのパスで422 INVALID_FIELD。エラーでは下書き・トークンは変わらない。下表のパスはterms.considerationからの相対表記。
 
@@ -599,6 +599,65 @@ oneOf:
 ```
 
 基準例の契約受払は01-02のBUY_SETTLE −1000000、04-02のBOND_COUPON +10000とREDEEM +1000000（各payment_no=1）。03-03の結果は後二者だけで、割引係数は各0.98、PV寄与は9800・980000。価格を取引の売買方向にかかわらず照合できる。[評価規約](valuation.md#固定利付債の受渡と価格)・[固定利付債の受入](acceptance.md#固定利付債の実装と検算)
+
+### 変動利付債の登録と評価
+
+固定利付債と同じ登録・プレビュー・コミット・評価操作を使う。次は後決めの要求例。ref_idはシードが返す公開JPY_FRN v1のIDを使う。前決めの基準例は約定・発効・受渡・期首を2025-01-02、期末を04-02、指数・テナーをSYN-TERM／3M、規約をSYN-360-P0、spreadを"0.01"に替える。
+
+```json
+{
+  "product": "FLOATING_BOND", "ref_id": "00000000-0000-4000-8000-000000000002",
+  "trade_date": "2025-04-18", "effective_from": "2025-04-18T00:00:00+09:00",
+  "book_key": "SYN-BOOK-1", "cf_ccy": "JPY", "collateral_ccy": "JPY", "notional": "1000000",
+  "terms": {
+    "side": "BUY", "issuer_key": "SYN-ISSUER", "credit_rule": "Z_SPREAD",
+    "settlement_date": "2025-04-18", "redemption_amount": "1000000",
+    "consideration": {"kind": "AMOUNT", "amount": "1000000"},
+    "index_id": "SYN-ON", "tenor": "ON", "spread": "0",
+    "coupon_schedule": {"start": "2025-04-18", "end": "2025-04-22", "frequency": "TERM", "rule_key": "SYN-365-P0"}
+  }
+}
+```
+
+| 操作 | 契約 |
+|---|---|
+| createTrade／updateTradeDraft | 作成201・更新200。親の共通項目とtermsの区別、8つの旧割引債用トップレベルキーの拒否と応答での省略、対価種別切替・明示null、draft_tokenと操作ID再送は[固定利付債のAPI](#固定利付債の登録と評価)に従う。spreadは年率小数の有限ASCII十進文字列で、0・負値・符号・指数表記を許す。空文字・JSON数値等は保存時に422 terms.spread。coupon_rateは送信時に値がnullでも422 terms.coupon_rate。未知のキーはそのパスで422。 |
+| previewTrade／commitTrade | 部分入力は下書きに保存できる。両操作は未入力spread、未知指数、未登録テナーをそれぞれterms.spread、terms.index_id、terms.tenorで422 INVALID_FIELD。3Mの頻度はTERM又は3M、端数期はterms.stub_rate_rule=REGULAR_TENOR必須、通常期は指定可。ONの頻度はTERM・1M・3M・6M・1Y、stub_rate_ruleは省略又はnull。未調整日程のロール・スタブはIRSと同じ。規約不一致はterms.coupon_schedule.rule_key、不適格な頻度はterms.coupon_schedule.frequency、0以外の支払遅延はterms.coupon_schedule.payment_lag_business_days。terms.lookback・terms.observation_shift・terms.lockoutはそれぞれ省略・null・整数0を許す。422で版とトークンを保持する。 |
+| previewTrade／commitTrade／getTradeVersion | 3操作の確定可能な応答は同じterms、resolved_settlement_date、resolved_consideration_amount、全coupon_periods[]、契約payments[]。解決済みの権利落ちNONE・遅延0と観測調整3項目の0を返す。coupon_periods[]は固定債と同じ未調整日・調整日・支払日・期番号を持ち、coupon_amountはnull。契約観測と算式の項目は下記に従う。帰属する利息のpayments[]はevent_key=FLOATING_BOND_COUPON、amount=null、leg=COUPON、period_noは元の期番号。解決済み代金と既知の支払額には固定債と同じ正規化十進文字列を使う。償還・対価は契約どおりの符号を持ち、leg・period_noはnull、observations=[]。内部の期間FK列を公開しない。 |
+| previewFixingRequirements／confirmPv | 時点に適格な取引・市場と公開設定を解決し、商品のモデル適合、ref_idの相互一致の順に検査する。JPY_FLOATING_BONDのrules.modelはFLOATING_BOND_Zで両観測方式に共通。旧価格設定や他商品との混在は422 INVALID_SETTING。プレビューは200でキーごとに全用途を返す。確認は必須実績不足を用途付きで422 MISSING_FIXING、次に必要な予測曲線不足を422 MISSING_CURVE（index_id,tenor）、発行体不足を固定債と同形式の422にする。いずれも条件・ジョブ増分0。成功は確認200、startPvは202。 |
+| getPvResults／replayJob | モデル名は成功・失敗ともFLOATING_BOND_Z。取引CF・債券価格は同じ公開試行から返す。失敗単位はpv=null, bond_price=null, cashflows=[]と診断。通常PVの確認後に判明する非正の複利因子・曲線範囲外は取引別の失敗。全件計算失敗はUNIT_ERRORS。元条件再実行は元の取引版・参照版・市場・Fixing集合・設定・ロジックを使用する。 |
+
+各期のobservations[]にtrade_version_id、period_no、observation_no、index_id、tenor、observation_date、next_business_date、due_at、applied_from、applied_toを観測番号順に返す。index_value_dateとindex_maturity_dateは3Mで日付、ONでnull。帰属する変動利息のpayments[]にも同一の観測を返す。coupon_periods[].formulaは前決めが「N × (L ＋ spread) × ACT/360」、後決めが「N × (複利因子 − 1 ＋ spread × ACT/365F)」。payments[].formulaは変動利息でその先頭に「符号 × 」を付け、償還・対価でnullとする。
+
+確定版termsの指数部分に使うOpenAPI 3.1の分岐を示す。期限・端数期は確定検証で判定する。下書きでnullのstub_rate_ruleは解除を表し、確定版で未指定なら省略する。
+
+```yaml
+oneOf:
+  - type: object
+    required: [index_id, tenor, spread]
+    properties:
+      index_id: {type: string, const: SYN-TERM}
+      tenor: {type: string, const: 3M}
+      spread: {type: string, pattern: '^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[Ee][+-]?[0-9]+)?(?![\s\S])'}
+      stub_rate_rule: {type: string, const: REGULAR_TENOR}
+  - type: object
+    required: [index_id, tenor, spread]
+    properties:
+      index_id: {type: string, const: SYN-ON}
+      tenor: {type: string, const: "ON"}
+      spread: {type: string, pattern: '^[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[Ee][+-]?[0-9]+)?(?![\s\S])'}
+      stub_rate_rule: false
+```
+
+不足プレビューのuses[]には `purpose=COUPON | BOND_PRICE | ACCRUED`、trade_version_id、leg=COUPON、period、from_date, to_date, daysを返す。全期と経過で同じキーを使ってもキー数は1、用途は別行。3Mでは各用途にindex_value_dateとindex_maturity_date、ONではこの2キーを省略する。コンテキスト照会・再実行は固定済みの入力で用途を再現する。
+
+| 成功結果の観測の位置 | 表示する範囲と根拠 |
+|---|---|
+| cashflows[].observations | COUPONだけを変動利息CFに載せる。償還・対価は空配列。全CFにleg・periodがあり、内部のperiod_noは省略する。利息に発行体割引構築物と計算済み金額・PV寄与を返す。 |
+| bond_price.price_only_observations | BOND_PRICEだけを載せる変動債専用の必須配列。帰属利息と共有する全期分は上のCFでたどれる。価格だけに使った期間がなければ[]。他商品ではキーを省略する。 |
+| bond_price.accrued_observations | ACCRUEDの適用区間だけを返す。価格の2配列ともperiod・observation_no付き、期番号・観測番号順。年率・days、ACTUALのfixing_version_id、FORECASTの構築物・生成試行・元の照会区間は[共通の観測明細](#計算公開照会)で定める表現に従う。結果内の指数価値日・満期は3Mで日付、ONで両方null。 |
+
+bond_priceは固定債と同じ価格日・価格3値・PER_100・発行体のdiscount_artifact_idを持つ。償還済みは構築物IDがnull、両配列は[]。価格に使う元利金が残る限り、取引の利息CFが0行でも価格用の割引・予測・実績を照合できる。[登録から再実行までの受入手順](acceptance.md#変動利付債の実装と検算)
 
 ## マルチCSAと先物のAPI
 
