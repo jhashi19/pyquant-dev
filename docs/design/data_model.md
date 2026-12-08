@@ -376,22 +376,60 @@ ACCRUEDは評価日tを含む当期（A<t<B）の契約観測oのうち `o.appli
 
 先行商品の移行後、次の未使用番号で追加する。市場の構成キーと（受払通貨,担保通貨）の対応、銘柄別の用途・単位・日程・依存役割、必須QAは公開BUILDの正本とする。設定公開時に全9組の一意性、R3のペア・カレンダー、必須銘柄の存在、親のキー・通貨対応と循環なしを検証する。以下の制約は新形式のB3に適用する。
 
+**参照版と公開設定**　`seed --stage 2 --profile multi-csa` は次の4版をすべてv1として作る。各setting.ref_idは同じ公開R3を指す。R3の適用開始は2020-01-01T00:00:00+09:00、試験時計で観測締切以前に公開する。同じキー・版・内容の再投入は同じIDを返す。
+
+| 種別・キー | rulesの正本 |
+|---|---|
+| REFERENCE（set_key=MULTI_CSA） | format_version=3、currencies=["USD","EUR","JPY"]、books=["SYN-BOOK-1"]、scopes=[{"scope":"FX_CSA_SYN"}]。calendars、fx_pairs、indices、index_conventionsは下記の構造 |
+| BUILD（setting_key=FX_CSA_SYN） | format_version=3、scope=FX_CSA_SYN、interpolation=LOG_LINEAR_DF、extrapolation=ERROR。components、units、qa_quotes、alternate_quotesを定める。ペア・指数はR3のキーを参照する。各自国OISのindex_idとtenor=ONが予測と割引の対応を決める。rules.qaはcomparison_dates（ISO日付5個）、absolute_tolerances（df・ratioは1e−10、rate_bpは1e−6、fx_priceは1e−8）、required_kinds（[受入表](acceptance.md#マルチcsa市場の構築と訂正の受入手順)の6種）を持つ |
+| PRICING（setting_key=FX_DELIVERABLE） | `{"format_version":3,"model":"FX_FORWARD","settlement":"PHYSICAL","ex_cf":true,"theoretical_fx":"SPOT_CASH"}` |
+| EXECUTION（setting_key=FX_CSA_EXEC） | `{"format_version":3,"aggregation":"ORIGINAL_CCY","report_ccys":["USD","EUR","JPY"],"report_fx":"MARKET_SPOT","period_cf_fx":"COMPARE_DATE"}` |
+
+R3のcalendarsはキーSYN-USD、SYN-EUR、SYN-JPYの辞書。各値はstart="2020-01-01"、end="2065-12-31"とholidays配列を持ち土日休。追加休日はJPYの2025-06-17だけ。fx_pairsはUSD/JPY、EUR/USD、EUR/JPYをキーとし、各値にbase_ccy、quote_ccy、pip_size（十進文字列、順に0.01、0.0001、0.01）、spot_lag_business_days=2、settlement_calendars（両通貨順のキー2個）を持つ。indicesは次表のindex_idの配列。index_conventionsは同じIDをキーに、各値にindex_id、tenor=ON、ccy、day_count、observation_calendar、publication_calendar、publication_lag_business_days=1、publication_time、timezone、source=SYNを持つ。
+
+| index_id | ccy・day_count | 両カレンダー | publication_time・timezone |
+|---|---|---|---|
+| SOFR | USD・ACT/360 | SYN-USD | 08:00・America/New_York |
+| ESTR（表示名€STR） | EUR・ACT/360 | SYN-EUR | 08:00・Europe/Berlin |
+| TONA | JPY・ACT/365F | SYN-JPY | 10:00・Asia/Tokyo |
+
+validateRefSetとpublishRefSetはMULTI_CSAの形式3でペアと通貨の順、両カレンダー、正のpip幅、指数・公表規約の参照を検査する。publishSettingはkindとformat_versionで検証し、P3・実行設定の列挙値、B3全構成の通貨・指数・日程・単位と公開R3の整合を確認する。このプロファイルはシードのref_idでR3を選ぶ。時点検索にはlistRefSetsのset_key=MULTI_CSAを指定し、既存のref_as_of検索はset_key省略時にSTANDARDを使う。
+
 B3の `rules.format_version=3`、`rules.scope=FX_CSA_SYN`。各構成に受払・担保通貨を持たせる。例えば `rules.components.D_JPY_EUR` は次の定義である。
 
 ```json
 {"construction_method":"DERIVED","cf_ccy":"JPY","collateral_ccy":"EUR","formula_version":"USD_HUB_V1","parents":{"CASHFLOW_HUB":"D_JPY_USD","COLLATERAL_OIS":"D_EUR_EUR","COLLATERAL_HUB":"D_EUR_USD"},"quotes":{}}
 ```
 
-OISはquotesに銘柄名をキーとして役割OISと開始・満期、USD_HUBは4銘柄それぞれの役割SPOT・CASH_SPOT・FX_SWAP・BASISとペア、近日・遠日又は両脚の日程・規約を持つ。parentsの役割は[構築順の表](valuation.md#マルチcsa市場の構築順と検算式)による。rules.unitsは全16銘柄のCSV単位を固定する。独立2銘柄はrules.qa_quotesに対象ペア・受渡日・比較担保を持ち、各構成のquotesに含めない。
+OISはquotesに銘柄名をキーとして役割OISと開始・満期、USD_HUBは4銘柄それぞれの役割SPOT・CASH_SPOT・FX_SWAP・BASISとペア、近日・遠日又は両脚の日程・規約を持つ。parentsの役割は[構築順の表](valuation.md#マルチcsa市場の構築順と検算式)による。rules.unitsは通常CSVの16銘柄と下記の比較用1銘柄の取込単位を固定する。独立2銘柄はrules.qa_quotesに対象ペア・受渡日・比較担保を持ち、各構成のquotesに含めない。
+
+**校正枠と取込辞書**　B3のJPYベーシス枠はcomponents.D_JPY_USD.quotesのキーJPY-USD-BASIS-W。商品規約instrumentは `{"notional_reset":false,"spread_leg":"JPY","principal_exchanges":["INITIAL","FINAL"]}`。同じB3で取込可能な別銘柄の定義を示す。
+
+```json
+{"alternate_quotes":{"JPY-USD-RESET-W":{"slot_quote_key":"JPY-USD-BASIS-W","instrument":{"notional_reset":true,"spread_leg":"JPY","principal_exchanges":["INITIAL","FINAL"]}}}}
+```
+
+この銘柄の単位はbp、用途はCALIBRATION。対象ペアと日程はslot_quote_keyの枠から引く。公開時に各別銘柄が一意な既存の校正枠を指すこと、辞書の単位の整合を検査する。正常市場の入力は14校正枠と独立相場2件。createMarket／replaceMarketQuotesは判断IDから取込時のB3とquote_keyを取得し、別銘柄ならslot_quote_key、通常の校正銘柄なら自身のキーで枠を決める。採用可否は実銘柄のinstrumentと枠の要求規約の全項目を比較して決める。定元本枠とリセット型の不一致は市場更新前に422となる。
+
+quote_versionにはnormalized_unitとquote_roleを必須で保存し、normalized_quoteビューにも両列を公開する。取込時の公開B3でQA専用ならQA、校正候補ならCALIBRATION、正規化単位は金利ならdecimal、FXならR3のbase_ccy・quote_ccyから得る価格単位（quote_ccy/base_ccy）。移行時は既存の正常版をdecimal・CALIBRATIONで埋める。不正な原行はquote_versionを持たない。
 
 | 保存先 | キーと照合 |
 |---|---|
 | artifact、artifact_node | artifactは既存PKと生成buildへのFKを保ち、新形式で構成キー・構築方式・区間を保存する。単一quote_version_id・parent_artifact_id・terminal_df・annual_spreadは新形式でNULL、旧形式には従来の商品別制約を課す。直接曲線のノードは（artifact_id,node_date）をPK、dfを有限・正・非NULLとする。全ピラーの集合、原点1、終端と設定の一致を採用時に検査。USDハブには原表記のペア、スポット日、生成入力から得た正かつ有限の当日価値S₀も固定する。導出には式版と親を保存し、独自ピラー0件。旧単一ノードの構築物は既存列でも読める。 |
 | artifact_input、artifact_dependency | 直接入力のPKは（artifact_id,quote_key）。生成試行IDを持ち、（artifact_id,build_attempt_id）をartifactに、（build_attempt_id,quote_key）をbuild_inputに複合FKで結ぶ。双方に保存するquote_version_idも複合FKで一致させる（参照先に対応するUNIQUEを追加）。decision_idはそのbuild_inputから一意に引く。OISは2組、ハブは4組、導出は0組。依存は（child_artifact_id,role）をPKにし、parent_artifact_idをartifactに結ぶ。ハブは2役割、導出は3役割。キー集合・役割・親IDは設定と当該市場の採用先に完全一致させる。別市場で生成された親も、同じ原点・参照版・構築設定で当該市場が採用したIDを使う。 |
 | market_component、build | 構築受付で市場・revision・選択キー・実行物と構築用集合、build_inputの採用集合、流用する親のIDを固定する。同一バッチ内の新しい親は生成後のIDに子を結ぶ。既存のリースと親ロック下で現行試行・市場状態・revisionを再照合し、全対象のノード・入力・親・採用を終端更新と一括保存する。1本でも失敗、又は失効した試行ならその試行からの採用は0件。前に成功した部分構築はその試行IDのまま残る。 |
-| qa_run、qa_checkとその根拠 | QA単位に市場・revision・全構成の（キー,artifact_id）を固定する。各checkの既存PK（qa_id,check_no）に検査種別、対象キー／ペア、比較日・担保・診断コードを持たせる。複数の構築物・入力はcheckの子として役割付きのFKで保存し、当該QAの市場・revisionの採用集合から確定したdecision_idとquote_version_idの組を固定し、観測時刻・原行を引く。クロスの時点検査で使った銘柄と欠落キー、各辺の原スポット日・共通日・換算値を保存する。既存の単一artifact_idは代表の構築物（クロス比較ではEURのUSDハブ）を指す。数値比較は入力値・計算値・符号付き残差が有限・非NULL。時刻不一致又は必須相場不足は3値NULL、対応する診断・passed=false・severity=REQUIRED。旧QAは各数値が必須の分岐に置く。 |
+| qa_run、qa_checkとその根拠 | QA単位に市場・revision・全構成の（キー,artifact_id）を固定する。各checkの既存PK（qa_id,check_no）に検査種別、対象キー／ペア、比較日・担保・診断コードを持たせる。複数の構築物・入力はcheckの子として役割付きのFKで保存し、当該QAの市場・revisionの採用集合から確定したdecision_idとquote_version_idの組を固定し、観測時刻・原行を引く。クロスの時点検査で使った銘柄と欠落キー、各辺の原スポット日・共通日・換算値を保存する。既存の単一artifact_idはAPIのkind別規則で定まる代表IDと一致させる。数値比較は入力値・計算値・符号付き残差が有限・非NULL。時刻不一致又は必須相場不足は3値NULL、対応する診断・passed=false・severity=REQUIRED。旧QAは各数値が必須の分岐に置く。 |
 
-構築物本体と子の集合を一体として凍結する。生成トランザクションだけが子を書き込め、採用後の子行追加・置換・削除も拒否する。ロック時は市場をロックして現revision・QA ID、必須チェックの種類と対象（重複・欠落なし）、QAが参照した採用判断・全9構成のID・親ID、必須チェック合格と警告確認を再照合する。旧QAの根拠は作成時の組を保持し、後から変更されるmarket_quoteを介して読み替えない。旧ダンプの移行と新ダンプの復元では旧JPY債の98万円、および新市場の各親と再利用前の生成試行を元IDで照会する。[受入手順](acceptance.md#マルチcsa市場の構築と訂正の受入手順)
+**構築の受付と封印**　B3は次の順でDBに保存する。DBが種別を判定できるよう市場の形式を作成時に公開BUILDと照合して固定し、構築物・QAは生成元市場の形式を継承する。
+
+1. 市場をロックしてrevisionを検査し、実際に生成する構成と生成元の設定・実行物・Fixing集合を固定する。`build_input` は全採用判断のスナップショット。`build_parent(build_attempt_id,child_component_key,role,parent_artifact_id)` は先頭3列をPKとし、今回生成する子が使用する既存の親だけを固定する。同一バッチで生成する親は公開BUILDの役割から解決する。これらのスナップショットは受付で封印し、後の挿入・更新・削除を拒否する。ワーカーはbuild_inputとbuild_parent、同一バッチで解いた親、固定設定・集合から計算する。
+2. BUILDで市場とrunの両方を扱う処理は、API受付、claim、heartbeat、完了・失敗、recoverのすべてで **market → run → attempt → 構築物** の順にロックする。claim・recoverは候補IDだけを読み、市場を先にロックし、1市場ごとのトランザクションで処理する。runを先にロックする共通走査からBUILDを除き、ロック後に状態・revision・current_build_id・current_attempt_idを再読する。リースがDB時計以上なら有効、未満なら失効。回収は期限を再確認し、現行の期限切れBUILDだけを失敗にする。
+3. B3のartifactは生成元のrunとworkerのattempt_idを複合FKで結び、sealed=falseでのみ挿入する。DBトリガが現行BUILDING・revision一致・当該runのRUNNING／現行attempt・期限内を検査する。子3表は挿入時に親をロックし未封印を確認、UPDATE／DELETEを拒否する。既存の一律のartifact更新禁止はB3のfalse→trueだけ許し、他の列は同一であることを検査する。封印時にノード日・値、直接入力と生成時の判断、役割・親IDの完全一致を照合。親はすべて封印済みで、固定した流用親又は同試行で先に作った親に限る。遅延制約トリガで未封印のままのコミットを拒む。旧構築物は移行で来歴を補完して封印済みとする。
+4. market_componentへの新規採用は上の現行試行が生成した封印済みIDを要求する。別試行のIDを挿す例外は複製時に限り、専用の複製処理でLOCKED親の同一キーの採用行を、新規DRAFTに同一トランザクションで写す。原点・R3・B3・実行物・必要なFixing・直接入力と親が一致することを検査する。複製による流用はDBの複製関数に限定し、通常の採用トリガは現行試行からの挿入だけを許す。完了更新時にも上記ロック下でDB時計と試行を再検査し、失効なら生成・子・採用のトランザクション全体を取り消す。旧試行が既存の採用行を書き換える経路は設けない。
+
+**QAの確定と市場ロック**　B3のqa_runも同一トランザクションで未封印から封印する。採用集合（quote_key,decision_id,quote_version_id）、構成集合（component_key,artifact_id）と役割別の親、checksとその子を確定する。原行は固定したquote_versionからimport_id・row_noで引く。子の追加は未封印の親をロックして行い、遅延制約で未封印のコミットを拒否する。封印時に[種別ごとの対象・代表ID・原行・辺](execution_api.md#qa実行と履歴のチェック行)の集合、115行の業務キーの過不足・重複、数値・診断・閾値・passedと総合合否を検査する。封印済みqa_runの更新・削除と、その子の追加・更新・削除をDBで拒否する。再QAは市場親ロック下で新ID・市場内単調増加のqa_seqを採番し、封印と現行参照の切替を一括保存する。警告確認は別の追記行を現行qa_idとcheck_noに結ぶ。必須失敗に確認は付けられない。B1/B2のQA_PENDINGでは従来のqa_check更新・警告確認経路を保つ。
+
+B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNULLを取る生成列b3_qa_idを使い、`(market_id,revision,b3_qa_id)` からqa_runの `UNIQUE(market_id,revision,qa_id)` へ複合FKを張る。QA失効はrevision変更と同時に参照をNULLにする。DBはB3のLOCKEDへの直接INSERTを禁止し、UPDATEの遷移トリガでOLD.state=QA_PENDING、NEW.qa_id=OLD.qa_idかつ非NULL、revision・入力条件の不変、同じ市場・revisionで最新の封印済みQA（qa_seqが最大）を要求し、そのpassed=trueを検査する。同一revisionで旧qa_idを先に親へ戻してもロックできない。市場親ロック下で現採用の判断・版・9構成・親IDをスナップショットと双方向の集合差で照合し、全必須合格と警告確認を検査する。必須構成数は公開BUILDから取る。すでにLOCKEDの市場には従来の停止操作だけを許す。旧ダンプの移行と新ダンプの復元では旧JPY債の98万円、新市場の各親と流用元の生成試行を元IDで照会する。[受入手順](acceptance.md#マルチcsa市場の構築と訂正の受入手順)
 
 ## 日次PLとリスクの保存・復元
 

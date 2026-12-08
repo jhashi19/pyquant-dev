@@ -724,14 +724,14 @@ B3のFX範囲は `FX_CSA_SYN`。既存の市場API・X-Operation-Id・expected_r
 
 | 操作 | B3の入出力と状態 |
 |---|---|
-| createImport → decideQuote → createMarket | multipartのmarket_date・build_setting_id・fileを受け付け（202）、5列の正常行ごとにADOPT（201）。原単位は辞書と照合し、%は10⁻²、bpは10⁻⁴、価格・価格差は倍率1。pips指定の銘柄だけペアのpip幅を掛ける。正常行のnormalized_valueは正確な十進文字列、normalized_unitは年率ならdecimal、FXなら元ペアの価格単位（例JPY/USD）。Spotと価格差は銘柄用途で区別する。市場作成201、空配列でも下書き保存可。入力は同じB3・市場日・締切の採用判断に限る。 |
+| createImport → decideQuote → createMarket | multipartのmarket_date・build_setting_id・fileを受け付け（202）、5列の正常行ごとにADOPT（201）。原単位は辞書と照合し、%は10⁻²、bpは10⁻⁴、価格・価格差は倍率1。pips指定の銘柄だけペアのpip幅を掛ける。正常行のnormalized_valueは正確な十進文字列、normalized_unitは年率ならdecimal、FXなら元ペアの価格単位（例JPY/USD）。Spotと価格差は銘柄用途で区別する。市場作成201、空配列でも下書き保存可。取込に使ったBUILD版・市場日が同一で、observed_atが観測締切以下の採用判断を選ぶ。入力銘柄の枠と規約は[公開設定](data_model.md#マルチcsaの構築物とqaの保存)から解決する。 |
 | startBuild → getBuild | BuildInputの選択肢にB3の9キーを追加し、DRAFTで選択したcomponent_keysをその市場の公開BUILDに照合する。重複キー・範囲外のキーは422。対象の必要な親は「同じ要求で選択」又は「この市場で採用済み」が条件。未選択で未構築の親は422 MISSING_CURVEにcomponent_keyとmissing_component_keysを返す。短期アンカー欠損は422 MISSING_FX_SHORT_ANCHOR（pair,from_date,to_date）、他の必須校正銘柄不足は422 MISSING_QUOTE（component_key,quote_key）。独立QA銘柄は構築時の必須入力から除く。受付202、依存順に生成。選択した全構成が成功するとgetBuildは200・SUCCEEDED、市場は部分ならDRAFT、全必須が揃えばQA_PENDING。 |
 | getMarket／getBuild | 新形式のBUILT構成にrole=DISCOUNT、cf_ccy、collateral_ccy、construction_method（OIS／USD_HUB／DERIVED）、valid_from、valid_to、build_attempt_idを返す。直接曲線のnodesは原点を含む日付順の {node_date,df}、導出はnodes=[]でformula_versionと3役割のdependenciesを返す。inputs[]は当該構成の直接入力とその生成時のdecision_id。getMarket.components[]とgetBuild.artifacts[]がこの来歴を返し、getBuild.inputs[]はQA専用銘柄も含む受付時の市場全採用入力を返す。USDハブはpair・spot_date・spot_cash（原表記のS₀）を返す。各構成のdependencies[]は {role,parent_artifact_id}。未構築はMISSING・artifact_id=null。従来の単一親用parent_artifact_id・単一入力用quote_version_idは新形式の構成で省略する。 |
 | getMarket の日付照会 | B3市場に任意のクエリ `curve_date=YYYY-MM-DD` を渡すと、各構成に `discount_at_date={date,df}` を返す。MISSINGではnull、日付指定を省いた場合は項目を省略する。BUILTの有効区間外なら422 CURVE_OUT_OF_RANGEでissues[]に該当するcomponent_key、date、valid_from、valid_toを返す。照会でrevision・採用・QAは変わらない。 |
-| runMarketQa → lockMarket | 全構成が揃ったQA_PENDINGでQAを実行する。B3では、クローン又はQA専用入力の差替えをしたDRAFTでも、全9構成と親が現採用に一致しFixing再解決待ちがなければ同じ操作を許す（actionsにも反映）。QAは201、必須合格でQA_PENDING・不合格でQA_FAILED。checks[]にはcheck_no、kind、comparison_date、種類に応じたcomponent_key・quote_key・pair・collateral_ccy・comparison_collateral_ccy、artifact_id、artifact_ids、inputs[]（quote_key,decision_id,quote_version_id,observed_at）、diagnostic_code、既存の値・単位・閾値・合否を返す。時刻不一致はQA_OBSERVATION_TIME_MISMATCH、必須QA相場の欠落はMISSING_QUOTEにmissing_quote_keysを示す。クロスの比較には両辺のspot_date、observed_spot、common_date、aligned_forwardも返し、計算不能な値をnullとする。両者とも数値3項目は明示null、取得できた根拠は残す。合格した当該市場・revision・qa_idでロック200、古いQA・必須不合格は409。 |
+| runMarketQa → lockMarket | 全構成が揃ったQA_PENDINGでQAを実行する。B3では、クローン又はQA専用入力の差替えをしたDRAFTでも、全9構成と親が現採用に一致しFixing再解決待ちがなければ同じ操作を許す（actionsにも反映）。QAは201、必須合格でQA_PENDING・不合格でQA_FAILED。実行応答と履歴は下記「QA実行と履歴のチェック行」に従う。合格した当該市場・revision・qa_idでロック200、古いQA・必須不合格は409。 |
 | cloneMarket／replaceMarketQuotes | LOCKEDから理由付き複製201。現行revisionで採用判断を差し替えると200、revisionを進めQAを失効させる。校正入力（判断IDを含む）が変わった構成とその全子孫はMISSING。独立QA相場だけなら9構成すべてBUILTのまま再QAできる。流用の入力・実行物・親については[保存規約](data_model.md#マルチcsaの構築物とqaの保存)に従う。 |
 
-受入例では構築対象を次の2回に分けてもよい。revisionは直前のgetMarketの値を使う。9キーを1回で指定しても、対象数9・生成順・係数は同じ。期限切れ試行の遅延完了と古いrevisionによる差替えは拒否する。同じ操作ID・内容の再送は元の受付を返す。[合成CSVと期待明細](acceptance.md#マルチcsa市場の構築と訂正の受入手順)
+受入例では構築対象を次の2回に分けてもよい。revisionは直前のgetMarketの値を使う。未構築の9キーを1回で指定した場合も、生成対象は計9本で、依存順と係数は同じ。期限切れ試行の遅延完了と古いrevisionによる差替えは拒否する。同じ操作ID・内容の再送は元の受付を返す。[合成CSVと期待明細](acceptance.md#マルチcsa市場の構築と訂正の受入手順)
 
 ```json
 {"expected_revision":1,"component_keys":["D_USD_USD","D_EUR_EUR","D_JPY_JPY"]}
@@ -740,6 +740,55 @@ B3のFX範囲は `FX_CSA_SYN`。既存の市場API・X-Operation-Id・expected_r
 ```json
 {"expected_revision":1,"component_keys":["D_EUR_USD","D_JPY_USD","D_USD_EUR","D_JPY_EUR","D_USD_JPY","D_EUR_JPY"]}
 ```
+
+#### 市場・構築・取込の応答型
+
+OpenAPIは市場詳細（更新操作が返す詳細を含む）、構築詳細、QA実行結果の各トップレベルに必須の `market_format` を追加し、`LEGACY`（B1/B2）と `MULTI_CSA`（B3のFX範囲）を判別する。生成型でもこの値で絞り込めるよう各応答をoneOfとする。LEGACYのcomponents・artifacts・checksは従来の項目とnull規約を使う。例えば旧BUILTはparent_artifact_idとannual_spreadを必ず返し、旧MISSINGはcomponent_key・state・artifact_idだけを返す。正しい日付を付けた旧市場のgetMarketは従来どおり200で、curve_dateを無視する。
+
+B3の `components[]` はstateでMISSING／BUILT、BUILT内はconstruction_methodで次の3型を判別する。すべてのセルで `component_key,state,artifact_id,role=DISCOUNT,cf_ccy,collateral_ccy,construction_method` が必須。MISSINGはartifact_id=null、通貨・方式は公開BUILDから引く。下表の「追加項目」は該当型だけに含め、他の型ではキーを省く。B3では単一入力・単一親の旧列とannual_spreadを返さない。
+
+| 型 | 追加項目 |
+|---|---|
+| MISSING | 日付を指定したgetMarketだけdiscount_at_date=null。ノード・入力・親・生成試行は省略 |
+| BUILT共通 | valid_from、valid_to、build_attempt_id、build_logic_id、fixing_set_id、fixing_count、nodes[]、inputs[]、dependencies[]。inputsの各要素は直接のquote_key・quote_version_id・decision_id・import_id・row_no・raw_line・raw_value・raw_unit・normalized_value・normalized_unit・quote_role・observed_at。dependenciesの各要素はrole・parent_artifact_id。日付指定時のgetMarketだけdiscount_at_date={date,df} |
+| OIS | 原点を含むnodesと直接入力2件、dependencies=[] |
+| USD_HUB | 原点を含むnodes、直接入力4件、親2件、pair・spot_date・spot_cash |
+| DERIVED | nodes=[]、inputs=[]、親3件、formula_version |
+
+B3では `getImport.rows[]`、`listQuotes.items[]`、`getMarket.quotes[]` に同じ `normalized_unit,quote_role` を返す。用途は `CALIBRATION` 又は `QA`。getImportの版を作れなかった原行では両項目ともnull。旧正常行の正規化単位はdecimal、用途はCALIBRATION。getBuild.artifacts[]は当該試行が新規生成したBUILTだけを返す。
+
+**構築対象と件数**　B3のDRAFTでは、重複・範囲と状態を検証した後、要求のうち現revisionで有効なBUILTを流用する。1本以上MISSINGなら202、`getBuild.requested_component_keys` は元の要求、`component_keys` は今回生成するキーだけ。target_countと成功時のsuccess_count、artifacts[]の件数はすべて生成対象数。9本を指定して5本流用なら各4。getBuildはtarget_count・success_countをrunから返す。選択がすべて有効なBUILTなら422 `NO_BUILD_TARGET`、新規受付・試行0、状態とrevisionを保持する。9本が揃ったDRAFTはrunMarketQaに進める。QA_PENDING等のDRAFT以外は先に状態競合409とする。B1/B2の全選択時の受付・対象件数には従来の規約を適用する。
+
+**市場用の422**　ErrorDetailのcodeに加え、issues[]の各要素に同じcodeとmessageを必須にする。下表はB3市場で拡張する診断の必須項目。該当しない追加項目は省略する。日付はISO日付、判断IDはUUID。QAの実施結果で生じるMISSING_QUOTEは201のチェック行で返す。
+
+| issues[].code | 追加項目 |
+|---|---|
+| CURVE_OUT_OF_RANGE | component_key, date, valid_from, valid_to（域外の構成ごとに1行） |
+| MISSING_CURVE | component_key, missing_component_keys（未採用かつ未選択の直接の親キーの配列） |
+| MISSING_FX_SHORT_ANCHOR | pair, from_date, to_date |
+| MISSING_QUOTE | component_key, quote_key |
+| NO_BUILD_TARGET | component_keys（指定した既構築キーの配列） |
+| INSTRUMENT_MISMATCH | decision_id, quote_key, component_key, slot_quote_key, expected_instrument, actual_instrument。後二者はnotional_reset（真偽）、spread_leg（通貨）、principal_exchanges（期首・満期の交換を示す配列）を持つ |
+
+#### QA実行と履歴のチェック行
+
+`runMarketQa.checks[]` と `getMarket.qa_runs[].checks[]` は同じ型・値を返す。B3ではQAごとにcheck_no順。全行にqa_id、check_no、kind、comparison_date、artifact_id、artifact_ids、inputs、input_value、model_value、residual、unit、tolerance、severity、passed、ack_reason、diagnostic_code、missing_quote_keysを含む。診断なしはdiagnostic_code=null、欠落なしはmissing_quote_keys=[]、未確認のack_reasonはnull。モデル値−比較値をresidualに入れる。必須相場欠落ならdiagnostic_code=MISSING_QUOTEと欠落キー、観測時刻不一致ならQA_OBSERVATION_TIME_MISMATCHと空の欠落キー配列を返す。どちらもinput_value・model_value・residualの3キーに明示null、価格差で閾値超過なら3値を返してpassed=falseとする。
+
+| kind | comparison_dateと種別固有のキー | 代表artifact_id | unit |
+|---|---|---|---|
+| ORIGIN_DF | 市場日。component_key, collateral_ccy | 当該構成 | 1 |
+| REPRICE | スポットは受渡日、他は最終日。component_key, quote_key, collateral_ccy。ハブの銘柄だけpairも必須 | 当該銘柄を校正した構成 | 金利・ベーシスはbp、FXはペアの価格単位 |
+| INVERSE | 比較日。pair, collateral_ccy | 表示ペアA/BのD_A_C（Cは対象担保） | 1 |
+| TRIANGLE | 比較日。pair=EUR/JPY, collateral_ccy, spot_components | D_EUR_USD | JPY/EUR |
+| COLLATERAL | 比較日。pair, collateral_ccy（EUR又はJPY）, comparison_collateral_ccy=USD | 比較する非USD担保のD_A_C | ペアの価格単位 |
+| INDEPENDENT_CROSS | 独立相場の受渡日。pair=EUR/JPY, quote_key, collateral_ccy=USD, spot_components | D_EUR_USD | JPY/EUR |
+| LEGACYのチェック行 | 従来のqa_id, check_no, artifact_id, input_value, model_value, residual, unit, tolerance, severity, passed, ack_reason。B3のkind以下の追加項目は省略 | 従来の構築物 | bp |
+
+unitは文字列で、無次元は `"1"`。pairは左／右の通貨をASCIIのスラッシュで結ぶ（例 `USD/JPY`）、価格単位は逆順の `JPY/USD`。表の種別固有キーは該当行だけに存在する。artifact_idsは代表IDを含むUUID文字列の配列。検査に用いた係数・S₀の構築物と依存先を再帰的に集め、重複を除き構成キー昇順で返す。COLLATERALには比較両担保の根拠が入る。
+
+inputsはQAで直接照合した原行の配列。REPRICEは当該1件、TRIANGLEは両ハブの校正8件、INDEPENDENT_CROSSはその8件と当日の独立相場1件（欠落時8件）、他の種別は空。各要素に `quote_key,decision_id,quote_version_id,observed_at,import_id,row_no,raw_line` を必須とし、quote_key順で返す。差替え前のB3のQAも保存済みの判断・版から取込原本を引く。欠落した相場はmissing_quote_keysにキーを記録する。
+
+クロス2種のspot_componentsはEUR/USD、USD/JPYの順の2要素。各要素に `source_pair,inverted,decision_id,quote_version_id,import_id,row_no,observed_at,spot_date,observed_spot,common_date,aligned_forward` を含める。IDと原行は各辺のスポットを指す。observed_spotは正規化十進文字列、aligned_forwardは有限のJSON数値で両方とも原表記、両辺ともinverted=false。QAのcommon_dateはその行のcomparison_date（T行は2026-06-16）。TRIANGLEでは対象担保、INDEPENDENT_CROSSではUSD担保で、各辺のS₀から同じ比較日へのフォワードを計算する。観測時刻不一致でも各辺の単独で計算できる値・原時刻を返し、両辺の比較ができないことは行の診断と3値nullで示す。取引明細にある同名の共通日は取引ペアのスポット日である。
 
 ## 日次PLとリスクのAPI
 
