@@ -62,7 +62,7 @@ I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", no
 | `listMarkets` GET `/markets`、`getMarket` GET `/markets/{market_id}` | 検索は `market_id,market_date,state,usable,sort`（例 `sort=-locked_at`）。詳細は指定版に固定 | 一覧は200の共通一覧。詳細は200 `MarketDetail` に親市場、入出力版、`components[], quotes[], build_attempts[], qa_runs[], stop, actions[]`、利用ジョブID。入力の `import_id,row_no,decision_id` から原行へ戻れる |
 | `replaceMarketQuotes` PATCH `/markets/{market_id}/quotes` | DRAFT。例 `{expected_revision,replace_decision_ids:[採用QZ2],remove_quote_keys:[],reason}`。対象キーだけを入れ替える | 200、新revision、再構築を要する構成と無効になったQA。段階2では差替え後の構築用Fixingの充足状況も返す。OISの依存が同じならD1を保持 |
 | `startBuild` POST `/markets/{market_id}/builds`、`getBuild` GET `/builds/{build_attempt_id}` | DRAFT。`{expected_revision,component_keys:["JPY_DISCOUNT","ISSUER_Z"]}`。この2キーはB1内で割引（JPY,JPY）と発行体の信用調整を識別する。部分構築では対象を選べる | 202 `{build_attempt_id,market_id,state:BUILDING}`。詳細200に試行状態・対象・ノード・依存・B1/R1/構築用Fixingとロジック版・診断。D1だけ成功なら市場はDRAFT、全必須完了でQA_PENDING |
-| `runMarketQa` POST `/markets/{market_id}/qa` | QA_PENDING。`{expected_revision}`。対象構築物と試行を固定して計測し、保存時に再照合 | 201 `{qa_id,market_id,state,passed,checks[]}`。必須QA不合格も実施結果として201・QA_FAILED。各行に `check_no,artifact_id,input_value,model_value,residual,unit,tolerance,severity,passed` |
+| `runMarketQa` POST `/markets/{market_id}/qa` | QA_PENDING（B3のFX範囲では全構成を流用できるDRAFTも可）。`{expected_revision}`。対象構築物と試行を固定して計測し、保存時に再照合 | 201 `{qa_id,market_id,state,passed,checks[]}`。必須QA不合格も実施結果として201・QA_FAILED。各行に `check_no,artifact_id,input_value,model_value,residual,unit,tolerance,severity,passed` |
 | `ackWarning` POST `/markets/{market_id}/qa/{qa_id}/acknowledgements`、`lockMarket` POST `/markets/{market_id}/lock` | QA_PENDING。警告確認は `{expected_revision,check_no,reason}`、ロックは `{expected_revision,qa_id,reason?}`。警告の許容理由は項目単位で必須、ロック時の補足は任意 | 確認201、ロック200。ロック時に採用集合・必須構成・試行・合格QA・全警告の確認を突合し、ロック時刻と監査を一括保存。未完了・古いQAは409、必須不合格は警告として許容不可 |
 | `returnMarketDraft`／`discardMarket` POST 市場パス末尾 `/return-to-draft`／`/discard` | `{expected_revision,reason}`。BUILD_FAILED・QA_PENDING・QA_FAILEDから差戻し／破棄可、DRAFTからも破棄可 | 200、新状態と残作業。BUILDINGとLOCKEDからの差戻し・破棄は409 |
 | `cloneMarket` POST `/markets/{market_id}/clones`、`stopMarket` POST `/markets/{market_id}/stop` | LOCKED。複製は `{expected_revision,reason}`、利用停止は `{expected_revision,successor_market_id:M2,reason}`（後継は任意） | 複製201に新ID M2・DRAFT・親M1。停止200にM1・LOCKEDと `stop={stopped_at,reason,successor_market_id}`。旧結果を参照可能。ロック済み版への入力変更・再構築・QA再実行は409 |
@@ -679,7 +679,7 @@ oneOf:
 | 操作 | 入出力・判定 |
 |---|---|
 | `createImport, decideQuote, listQuotes, createMarket, replaceMarketQuotes` | B3の銘柄辞書で用途、価格差／pips、百分率／bp／年率小数、価格ポイント、a・σの正規化を決める。価格・価格差とモデルの絶対単位は倍率1。観測時刻と別にペアの受渡日、経過日付き清算銘柄は清算営業日を特定する。`listQuotes` で対象市場日・観測締切を指定し、清算価格用途では系列・限月・清算日範囲で過去の採用候補も取得できる。下書きの作成・差替えでは清算価格だけ `clearing_date <= market_date`、他用途は同一市場日、全判断IDで `observed_at <= observation_cutoff` が必須。最新市場の選択には全採用版の最大観測時刻を使い、評価側の市場情報締切と照合する |
-| `startBuild, getMarket, getBuild, runMarketQa, lockMarket` | 構成別に `role, cf_ccy, collateral_ccy` 又は `index_id,tenor`、`construction_method, inputs[], dependencies[], valid_from, valid_to` を返す。導出構成は式版と全親IDを持つ。QA応答はテストの種別（校正再評価／共通日三角／担保間／独立相場）、比較日・ペア・CSA・入力・計算・残差・単位・閾値・合否を返す。失敗時のHTTP応答と市場状態は下表に従う。訂正は既存の複製・入力差替え・再QAを使う |
+| `startBuild, getMarket, getBuild, runMarketQa, lockMarket` | 市場・構築詳細で構成別に `role, cf_ccy, collateral_ccy` 又は `index_id,tenor`、`construction_method, inputs[], dependencies[], valid_from, valid_to` を返す。導出構成は式版と全親IDを持つ。QA応答はテストの種別（校正再評価／共通日三角／担保間／独立相場）、比較日・ペア・CSA・入力・計算・残差・単位・閾値・合否を返す。失敗時のHTTP応答と市場状態は下表に従う。訂正は既存の複製・入力差替え・再QAを使う |
 | `createTrade, previewTrade, commitTrade` | `product=FX_FORWARD` の `terms={base_ccy,quote_ccy,side,base_amount,strike,delivery_date}` と担保通貨。sideはBUY_BASE／SELL_BASE。異なる通貨・正のN,K・ペアの受渡営業日を検証し、プレビューは符号付き2通貨CF。 `product=STIR_FUTURE` の `terms={contract_spec_id,delivery_month,side,contracts,trade_price}` はBUY／SELL、正の整数枚数・取引ティック・限月と最終取引時刻を検証し、EUR・乗数・H,U,Vを仕様版から解決する。最終取引日の約定にはオフセット付き約定時刻が必要。先物の金額入力は枚数で、契約名目やVMを利用者に二重入力させない |
 | `createVmStatement` POST `/trades/{trade_id}/vm-statements`、`getVmStatement` GET `/trades/{trade_id}/vm-statements/{id}` | 確定済み先物の `{previous_statement_id,coverage_through,source,receipts[],reason?}` を登録し、201で版ID・取引内版番号・サーバー記録時刻を返す。取得は200。初版は前版null、確認対象日は約定日以降。新版は現行版を指定し、対象日は前版以上（同日訂正可）。履歴訂正は理由必須。清算日は約定日からHまでの取引所清算営業日。清算日≦決済日≦確認対象日で、決済日はH後も可。仕様通貨の有限な非ゼロ額を入金は正・出金は負で登録する。誤記は同じ `receipt_key` を訂正し、実際の返金は別キー・反対符号で同じ取引・清算日の元受払を `reverses_receipt_key` で参照する。対象日だけを進める版も既存受払を引き継ぐ。約定から確認対象日まで実受払がなければ空配列を明示する。別取引・重複受払キー・入力不備422、古い前版409。取引詳細から各版IDで登録内容を照会できる。同一操作IDの再送で版・決済CFを増やさない |
 | `confirmPv, startPv, replayJob` | FXは有効な市場と両脚の曲線・ペア・共通受渡日、先物は仕様版と約定日からmin(t,H)までの各清算営業日の採用価格（H前はDAILY、HはFINAL）を解決する。H前の評価だけEURIBOR 3M予測とモデル版を要求する。決済明細は `recorded_at <= trade_record_cutoff` の最新版を記録時刻・取引内版番号の降順で1件選び、その版で `coverage_through >= t` を確認する。例外は `t > H`、`coverage_through >= H`、FINALを含む全価格が揃い、確認済み期間内に最終全額決済が成立した場合（その後のPVは0）。決済額は `paid_on <= t` の行だけを使い、確認期間不足なら旧版を再検索しない。確認で特定できる通常PVの不足は422、コンテキスト・ジョブ0件。例は `MISSING_CURVE, MISSING_SETTLEMENT_PRICE, VM_STATEMENT_INCOMPLETE, MISSING_MODEL_PARAMETER`。各issueは `trade_version_id` に加え、割引不足なら `cf_ccy,collateral_ccy`、清算価格不足なら `contract_spec_id,clearing_date,price_kind`、決済履歴不足なら `contract_spec_id,coverage_through`（該当版がなければnull）、モデル不足なら `parameter_name` を持つ。確認後の新規起動と再実行は保存した版を使う。What-ifは元版を固定し、確定できないVM等は既定の取引別警告・失敗として返す |
@@ -713,6 +713,33 @@ FXの `product_details[]` は `pair,side,collateral_ccy,spot,spot_date,spot_quot
 ```
 
 [業務データと履歴](data_model.md#複数通貨の構築物と先物の清算記録)・[受入例](acceptance.md#マルチcsaと先物の受入例)
+
+### マルチCSA市場の構築とQAのAPI
+
+B3のFX範囲は `FX_CSA_SYN`。既存の市場API・X-Operation-Id・expected_revisionを使う。作成要求の例では、ref_id・build_setting_idはシードが返した公開ID、decision_idsは下の受入CSVの16件をdecideQuoteで採用したIDに置き換える。
+
+```json
+{"market_date":"2025-06-16","scope":"FX_CSA_SYN","observation_cutoff":"2025-06-16T17:00:00Z","fixing_cutoff":"2025-06-16T17:00:00Z","ref_id":"00000000-0000-4000-8000-000000000003","build_setting_id":"00000000-0000-4000-8000-000000000013","decision_ids":[]}
+```
+
+| 操作 | B3の入出力と状態 |
+|---|---|
+| createImport → decideQuote → createMarket | multipartのmarket_date・build_setting_id・fileを受け付け（202）、5列の正常行ごとにADOPT（201）。原単位は辞書と照合し、%は10⁻²、bpは10⁻⁴、価格・価格差は倍率1。pips指定の銘柄だけペアのpip幅を掛ける。正常行のnormalized_valueは正確な十進文字列、normalized_unitは年率ならdecimal、FXなら元ペアの価格単位（例JPY/USD）。Spotと価格差は銘柄用途で区別する。市場作成201、空配列でも下書き保存可。入力は同じB3・市場日・締切の採用判断に限る。 |
+| startBuild → getBuild | BuildInputの選択肢にB3の9キーを追加し、DRAFTで選択したcomponent_keysをその市場の公開BUILDに照合する。重複キー・範囲外のキーは422。対象の必要な親は「同じ要求で選択」又は「この市場で採用済み」が条件。未選択で未構築の親は422 MISSING_CURVEにcomponent_keyとmissing_component_keysを返す。短期アンカー欠損は422 MISSING_FX_SHORT_ANCHOR（pair,from_date,to_date）、他の必須校正銘柄不足は422 MISSING_QUOTE（component_key,quote_key）。独立QA銘柄は構築時の必須入力から除く。受付202、依存順に生成。選択した全構成が成功するとgetBuildは200・SUCCEEDED、市場は部分ならDRAFT、全必須が揃えばQA_PENDING。 |
+| getMarket／getBuild | 新形式のBUILT構成にrole=DISCOUNT、cf_ccy、collateral_ccy、construction_method（OIS／USD_HUB／DERIVED）、valid_from、valid_to、build_attempt_idを返す。直接曲線のnodesは原点を含む日付順の {node_date,df}、導出はnodes=[]でformula_versionと3役割のdependenciesを返す。inputs[]は当該構成の直接入力とその生成時のdecision_id。getMarket.components[]とgetBuild.artifacts[]がこの来歴を返し、getBuild.inputs[]はQA専用銘柄も含む受付時の市場全採用入力を返す。USDハブはpair・spot_date・spot_cash（原表記のS₀）を返す。各構成のdependencies[]は {role,parent_artifact_id}。未構築はMISSING・artifact_id=null。従来の単一親用parent_artifact_id・単一入力用quote_version_idは新形式の構成で省略する。 |
+| getMarket の日付照会 | B3市場に任意のクエリ `curve_date=YYYY-MM-DD` を渡すと、各構成に `discount_at_date={date,df}` を返す。MISSINGではnull、日付指定を省いた場合は項目を省略する。BUILTの有効区間外なら422 CURVE_OUT_OF_RANGEでissues[]に該当するcomponent_key、date、valid_from、valid_toを返す。照会でrevision・採用・QAは変わらない。 |
+| runMarketQa → lockMarket | 全構成が揃ったQA_PENDINGでQAを実行する。B3では、クローン又はQA専用入力の差替えをしたDRAFTでも、全9構成と親が現採用に一致しFixing再解決待ちがなければ同じ操作を許す（actionsにも反映）。QAは201、必須合格でQA_PENDING・不合格でQA_FAILED。checks[]にはcheck_no、kind、comparison_date、種類に応じたcomponent_key・quote_key・pair・collateral_ccy・comparison_collateral_ccy、artifact_id、artifact_ids、inputs[]（quote_key,decision_id,quote_version_id,observed_at）、diagnostic_code、既存の値・単位・閾値・合否を返す。時刻不一致はQA_OBSERVATION_TIME_MISMATCH、必須QA相場の欠落はMISSING_QUOTEにmissing_quote_keysを示す。クロスの比較には両辺のspot_date、observed_spot、common_date、aligned_forwardも返し、計算不能な値をnullとする。両者とも数値3項目は明示null、取得できた根拠は残す。合格した当該市場・revision・qa_idでロック200、古いQA・必須不合格は409。 |
+| cloneMarket／replaceMarketQuotes | LOCKEDから理由付き複製201。現行revisionで採用判断を差し替えると200、revisionを進めQAを失効させる。校正入力（判断IDを含む）が変わった構成とその全子孫はMISSING。独立QA相場だけなら9構成すべてBUILTのまま再QAできる。流用の入力・実行物・親については[保存規約](data_model.md#マルチcsaの構築物とqaの保存)に従う。 |
+
+受入例では構築対象を次の2回に分けてもよい。revisionは直前のgetMarketの値を使う。9キーを1回で指定しても、対象数9・生成順・係数は同じ。期限切れ試行の遅延完了と古いrevisionによる差替えは拒否する。同じ操作ID・内容の再送は元の受付を返す。[合成CSVと期待明細](acceptance.md#マルチcsa市場の構築と訂正の受入手順)
+
+```json
+{"expected_revision":1,"component_keys":["D_USD_USD","D_EUR_EUR","D_JPY_JPY"]}
+```
+
+```json
+{"expected_revision":1,"component_keys":["D_EUR_USD","D_JPY_USD","D_USD_EUR","D_JPY_EUR","D_USD_JPY","D_EUR_JPY"]}
+```
 
 ## 日次PLとリスクのAPI
 
