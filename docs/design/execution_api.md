@@ -806,24 +806,37 @@ inputsはQAで直接照合した原行の配列。REPRICEは当該1件、TRIANGL
 
 | 操作 | FX_FORWARDの契約 |
 |---|---|
-| createTrade／updateTradeDraft | productで判別した作成型。PATCHは保存済み商品の型で検証。共通入力は上例のbook_key・ref_id・trade_date・effective_from・collateral_ccy。単一通貨商品のトップレベルside、cf_ccy、notional、settlement_dateや未知のキーはnullでも422 INVALID_FIELDと項目パスを返す。termsは上例の6項目。N・Kは既存の有限なASCII十進文字列（指数表記可）。各入力のnumeric範囲も保存時に検査する。通貨は英大文字3字、sideはBUY_BASE／SELL_BASE、delivery_dateはISO日付。型・表記の不正は保存時に422、PATCH失敗で内容・トークン据置。欠落を含む作成は201、PATCHはdraft_token必須、指定キーだけを更新し200。termsの明示nullは全解除、子のnullはその欄の解除。DRAFT照会はtermsの入力済みキーだけとpayments=[]。全解除後はterms={}。 |
+| createTrade／updateTradeDraft | productで判別した作成型。PATCHは保存済み商品の型で検証。作成時の必須はproductのみ。book_key・ref_id・trade_date・effective_from・collateral_ccyの省略・nullは未入力、termsの省略・null・空オブジェクトはいずれも201、terms={}。他商品の専用キーと未知のキーはnullでも422 INVALID_FIELDと項目パスを返す。termsは上例の6項目。N・Kは既存の有限なASCII十進文字列（符号・指数表記可）。前後をトリムせず全体一致で検査し、末尾改行・全角数字・JSON数値は422でterms.base_amount又はterms.strikeを返す。各入力のnumeric範囲も保存時に検査する。通貨は英大文字3字、sideはBUY_BASE／SELL_BASE、delivery_dateはISO日付。型・表記の不正は保存時に422、PATCH失敗で内容・トークン据置。欠落を含む作成は201、PATCHはdraft_token必須、指定キーだけを更新し200。termsの明示nullは全解除、子のnullはその欄の解除。DRAFT照会はtermsの入力済みキーだけとpayments=[]。全解除後はterms={}。 |
 | previewTrade／commitTrade | 保存済み版から同一の必須検証を行う。R3のブック・ペア（逆表記可）・担保通貨、N>0、K>0、T≥約定日、両カレンダーの範囲と共通営業日、受払積の保存可能性を検証。欠落・非正・未知通貨・休日などは422 INVALID_FIELD、同一通貨はterms.quote_ccy、日程はterms.delivery_date、積が表現不能ならterms.strikeに理由を付ける。プレビューは200、受払2行を示しDB上のDRAFTは保持。直接コミットも同じ日程で200。commit／discardは既存の理由・操作ID・トークン規約に従う。 |
-| getTradeVersion／listTrades | 版のtermsは契約の向き・売買・数量・レート・Tを返す。数量・K・受払額は指数と正符号を付けず、小数の不要な末尾ゼロを除いた十進文字列。受払はFX_DELIVERYのpayment_no順、1がBASE、2がQUOTE。各行にevent_key, payment_no, unadjusted_date, payment_date, ccy, amount（符号付き十進文字列）。確定版照会とプレビューの受払は一致。FXの版応答にはトップレベルside・cf_ccy・notionalを出さない。一覧はproduct=FX_FORWARDで1取引1行、cf_ccy検索は両通貨のどちらにも一致する。sort=notionalはBASE数量、sort=maturity_dateはTを使い、従来どおり同値はtrade_id順。 |
+| getTradeVersion／listTrades | 版のtermsは契約の向き・売買・数量・レート・Tを返す。数量・K・受払額は指数と正符号を付けず、小数の不要な末尾ゼロを除いた十進文字列。受払はFX_DELIVERYのpayment_no順、1がBASE、2がQUOTE。各行にevent_key, payment_no, unadjusted_date, payment_date, ccy, amount（符号付き十進文字列）。確定版照会とプレビューの受払は一致。一覧も選択した版のtermsを返す。product=FX_FORWARDで1取引1行、cf_ccy検索は両通貨のどちらにも一致する。sort=notionalはBASE数量、sort=maturity_dateはTを使い、従来どおり同値はtrade_id順。 |
 | previewFixingRequirements／confirmPv | PV条件にR3のref_idとP3・実行設定IDを指定。両操作で市場選択と時点有効性、対象商品のモデル、契約版・B3・価格／実行設定の参照版一致を検証する。FXに旧価格モデルを指定する場合、又はFX専用P3に他商品を指定する場合は単独・混在とも422 INVALID_SETTING。報告通貨は未指定又は実行設定で許された通貨。対象外の指定は422 INVALID_REPORT_CCY。FXのFixingプレビューは200、必要／実績／予測／不足は各0、items=[]。確認は適格なロック市場を選び、残存取引なら市場日=t（不一致は422 INCOMPATIBLE_MARKET）を要求し、2脚の(CF通貨,C)とスポット経路・必要日w・Tが有効かを照合する。割引不足は422 MISSING_CURVE（trade_version_id,cf_ccy,collateral_ccy）、経路不足は422 MISSING_FX（trade_version_id,pair）、既知の域外は422 CURVE_OUT_OF_RANGE（trade_version_id,component_key,date,valid_from,valid_to）。失敗は新規条件・ジョブ0件。全取引決済済みの通常PVは以前の適格な市場でも確認でき、価格入力は照会しない。 |
 | startPv／replayJob | 確認200で固定した1取引版につき対象1件。元の市場・各版・空の評価用Fixing集合・実行物を使い、startPvとreplayJobは各依頼にIdempotency-Keyを付けて202。replayは元context_idに新job_id、元入力から再計算する。条件確認後の別市場のロックや評価後の採用訂正は元の入力を変えない。 |
 
+**取引応答の型。** listTradesのページ（items, total, page, page_size）の各行と、create・update・preview・commit・discard・getTradeVersionの版応答はproductを判別子とするoneOf。FXの一覧行はproduct、trade_id、trade_version_id、version_no、version_state、contract_state、committed_at、draft_token、共通入力5欄とtermsを持つ。共通入力の未入力欄はnull、termsは入力済みの子だけを持つ。版応答は同じ項目にpayments・history・job_idsを加える。両型ともトップレベルのside, cf_ccy, notional, settlement_date, maturity_date, issuer_key, redemption_amount, purchase_amount, payment_rule, csa_idはキーごと省略する。時点検索・ソート・ページ分割には表示対象版に結んだtermsを使う。下書きのソートキー欠落は昇順・降順とも末尾。
+
 不足プレビューの本文は `{"purpose":"PV","conditions":…}`、confirmPvは同じconditionsを直接受け取る。基準例ではvaluation_dateとtrade_idsに受入の評価日と確定取引ID、trade_as_of・trade_record_cutoff・market_cutoff・ref_as_ofに18:00 UTC、fixing_cutoffに17:00 UTCを指定する。marketは `{"mode":"EXPLICIT","market_id":"<M1の実ID>"}`、ref_id・pricing_setting_id・execution_setting_idはシードの実ID、report_ccyはJPY。
 
-**結果型。** getPvResultsの既存のitems・totals_by_ccy・report_total・coverageを使う。FXの各items行はmodel=FX_FORWARD、bond_price・clean・dirty・accrued・settlement_dateはnull、成功時のpvは有限のJSON数値。残存なら各行のcashflowsに当該通貨のFX_DELIVERYが1件（leg=BASE／QUOTE、period=null、period_noは省略、observations=[]）。決済後は空配列。CFの評価額・係数はJSON数値、契約の正確な額は版と受払キーから取得できる。残存する非ゼロの受払・割引額を評価用float8に変換して無限大又はゼロになる場合もNON_FINITE_RESULTとする。
+**結果型。** getPvResultsは旧ジョブを含む全ての200で既存項目にproduct_details・report_results（配列）、conversion_success・conversion_failed（整数）を加える。itemsはtrade_id昇順、同じFX取引内はBASE→QUOTE順。UNIT_ERRORSでもこの順とする。両明細配列はtrade_id昇順。FXの各items行はmodel=FX_FORWARD、bond_price・clean・dirty・accrued・settlement_dateはnull、成功時のpvは有限のJSON数値。残存なら各行のcashflowsに当該通貨のFX_DELIVERYが1件（leg=BASE／QUOTE、period=null、period_noは省略、observations=[]）。決済後は空配列。CFの評価額・係数はJSON数値、契約の正確な額は版と受払キーから取得できる。残存する非ゼロの受払・割引額を評価用float8に変換して無限大又はゼロになる場合もNON_FINITE_RESULTとする。
 
-product_details[]は成功FXごとに1件。pairは契約順の文字列（例 USD/JPY）。product=FX_FORWARD・trade_id・trade_version_id・pair・side・base_amount・strike・delivery_date・collateral_ccy・theoretical_ccy（quote_ccyの通貨コード）を必須にする。N・Kは契約の十進文字列。評価値は丸め前のJSON数値。次表の2状態でOpenAPIを分岐する。元の単一通貨商品にはFX明細を生成しない。
+product_details[]は成功FXごとに1件。pairは契約順の文字列（例 USD/JPY）。state・product=FX_FORWARD・trade_id・trade_version_id・pair・side・base_amount・strike・delivery_date・collateral_ccy・theoretical_ccy（quote_ccyの通貨コード）を必須にする。N・Kは契約の十進文字列。評価値は丸め前のJSON数値。次表の2状態でOpenAPIを分岐する。元の単一通貨商品にはFX明細を生成しない。
 
 | state | product_detailsの必須値 |
 |---|---|
 | OUTSTANDING | spot・spot_date・spot_cash・forward・theoretical_pv（QUOTE建て）・theoretical_pv_base（BASE建て）。discount_artifact_ids={base,quote}の値は各脚で用いた取引担保割引曲線の構築物UUID、discounts={base,quote}の各要素はdf_at_spot・df_at_delivery。spot_quote_idsは原スポットの版ID列、spot_componentsは[入力来歴の辺](#マルチcsaと先物のapi)で、両配列は取引経路順。各辺のobserved_spotは原表記の正規化十進文字列。spot_cashとaligned_forward、両日の係数は有限のJSON数値。 |
 | SETTLED | theoretical_pv=theoretical_pv_base=0。spot・spot_date・spot_cash・forward・discount_artifact_ids・discountsは明示null、spot_quote_idsとspot_componentsは空配列。取引版・約定値・Tは保持。 |
 
-FXの報告明細は `report_results[]` に取引単位で1行（trade_id,trade_version_id,report_ccy,value,diagnostic_code,contributions）。contributionsはBASE、QUOTE順でsource_ccy,source_pv,method,rate,spot_date,spot_components,valueを持つ。MARKET_SPOTは出所ペアの辺と元市場を根拠に換算し、rateは報告通貨額／原通貨1単位。ZEROは寄与0、IDENTITYは原額を返す（ゼロ判定を先に行う）。両方式ともrate・spot_dateはnull、辺は空。換算だけの失敗は取引の報告value=nullと診断、得られた原通貨PVを保持。失敗した寄与はvalue=null、欠けたレート・日付はnull、報告行のdiagnostic_codeにMISSING_FX等の原因を返す。換算積又は合計の範囲超過はNON_FINITE_RESULT。報告成功行のdiagnostic_codeはnull。conversion_success・conversion_failedは取引単位。report_totalは換算成功額の和、成功0件ならnull。未指定は報告行0、両件数0、report_total=null。
+報告通貨を指定した原通貨成功取引につき、report_resultsは1行（trade_id,trade_version_id,report_ccy,value,diagnostic_code,contributions）。FXのcontributionsはBASE、QUOTE順の2件。各寄与はsource_ccy, source_pv, method, market_id, rate, spot_date, spot_components, value, diagnostic_codeを必ず持つ。market_idは寄与に置き、次の規則で返す。
+
+| 寄与 | method・市場の根拠 | value・診断 |
+|---|---|---|
+| 原通貨PVが厳密に0／非ゼロで同一通貨 | 順にZERO／IDENTITY。market_id・rate・spot_dateはnull、辺は[] | 0／原額、diagnostic_code=null |
+| 異通貨の換算成功 | MARKET_SPOT。market_idは固定市場ID、rateは報告通貨額／原通貨1単位、spot_dateは当該ペアの共通日、辺は経路順の全件 | 原通貨PV×rate、diagnostic_code=null |
+| レートを確定できない | method=MARKET_SPOT、market_idは固定市場ID。クロスの片辺欠落を含め、rate・spot_dateはnull、spot_components=[] | value=null。欠落はMISSING_FX、非有限レートはNON_FINITE_RESULT |
+| レート確定後に換算積が範囲超過 | MARKET_SPOT。成功時と同じ市場ID・有限レート・日付・全辺 | value=null、NON_FINITE_RESULT |
+
+取引の報告額は寄与の和。失敗した寄与があれば報告額はnull、診断は上記の順序で最初の失敗コード。もう一方の寄与は計算結果を返す。合計だけが範囲超過なら寄与を保持して親の額をnull、診断をNON_FINITE_RESULTとする。conversion_success・conversion_failedは報告行の成功数・失敗数。report_totalは成功行の合計で、成功0件ならnull。未指定は報告行0件、両件数0、report_total=null。報告結果は原通貨のcoverageを変えない。
+
+旧単一通貨PV（JPY割引債・IRS等）のproduct_detailsは[]。報告JPYを指定した場合は、公開済みの各成功取引のJPY結果から1寄与の報告行を読み出し時に構成する。PVが非ゼロならIDENTITY、ゼロならZEROで、いずれも換算成功1件に数える。同じ丸め前の額を従来の順序・精度で合計するので、report_totalは従来のtotals_by_ccyのJPY額（成功ゼロ額だけなら0）に一致する。原通貨失敗取引は報告対象外。UNIT_ERRORS／NO_RESULTでは報告行0件・両件数0・report_total=null。
 
 原通貨評価の片脚又は必須の理論明細が計算不能ならその取引は失敗1件。部分失敗（OFFICIAL）と全件計算失敗（UNIT_ERRORS）の両方で当該取引の2通貨行に同じ診断、pv=null・cashflows=[]を返す。当該取引のproduct_detailsと報告行は0、totals_by_ccyは成功取引だけで集計する。全失敗時は確定した取引別診断と必要通貨から失敗行を返し、totals_by_ccy={}。NO_RESULTでは全結果配列が空、totals_by_ccy={}、report_total=null。取引版・市場・試行の結合条件は[保存と公開](data_model.md#fxフォワードの契約と評価試行の保存)による。
 

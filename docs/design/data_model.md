@@ -433,7 +433,7 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 
 ### FXフォワードの契約と評価試行の保存
 
-先行商品の後の未使用番号に追加する。親trade_versionにproduct=FX_FORWARDを許し、取引日・発効時刻・ブック・登録参照版・担保は共通列を使う。FXで使う数量・売買・受渡日は下表の正本に置く。旧商品のcf_ccyやnotionalに片脚をコピーしない。既存の単一通貨商品の確定制約は商品別に維持する。
+先行商品の後の未使用番号に追加する。親trade_versionにproduct=FX_FORWARDを許し、取引日・発効時刻・ブック・登録参照版・担保は共通列を使う。FXで使う数量・売買・受渡日は下表の正本に置く。全状態のFX版で `CHECK (product <> 'FX_FORWARD' OR num_nonnulls(side,cf_ccy,notional,settlement_date,maturity_date,issuer_key,redemption_amount,purchase_amount,payment_rule,csa_id)=0)` を課す。既存の単一通貨商品の確定制約は商品別に維持する。
 
 | 保存先 | キー・内容と確定時の検査 |
 |---|---|
@@ -441,10 +441,28 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 | payment | 版内の単一イベントFX_DELIVERYに安定したpayment_no 1=BASE、2=QUOTEを割り当てる。両行ともunadjusted_date=payment_date=T、各ccyと符号付きnumeric額は契約から求めた正確な値に一致。既存のIRS用leg・period_noはNULL、役割は番号から解決する。取引親ロック下の1トランザクションで2行・版の確定・有効区間・監査・操作受付を保存する。DBはCOMMITTED／SUPERSEDEDへの遷移と直接挿入時に必須termsと受払集合の完全一致を検査し、他商品へのFX受払、確定後の子の追加・更新・削除、子の付替えを拒否する。DB側も因子の十進係数・指数から積の保存範囲を丸め前に検証し、小数桁超過が0に丸まった受払を通さない。 |
 | context_member、output_unit、unit_currency | 入力は固定した取引・条件版・担保と同じコンテキストの市場。1取引につきPV出力単位は1、期待する原通貨を版のbase_ccyとquote_ccyから2行に固定する。既存商品の移行では従来の1通貨。計算対象・失敗件数は単位を数える。 |
 | unit_result、pv_cf | 試行のキー（job_id,attempt_id,trade_id,result_ccy）を継承。両通貨行の版はcontext_memberの同じ条件版。各CFはその試行の通貨行と同版のpaymentに複合FKで結び、result_ccy=payment.ccy、番号・支払日・契約額・取引担保と割引構築物が一致することを検査。 |
-| FXの評価明細・相場の辺 | 親PK（job_id,attempt_id,trade_id）、条件版、固定market_id、状態、各評価値。BASE／QUOTEの両結果へ版・通貨を含む複合FKを張る。残存時の両割引IDは同市場のmarket_componentに（市場,構成キー,ID）で結び、構成の受払・担保通貨を照合。辺は親キー＋経路順をPKとし、原ペア・向き・S・採用判断／クォート版・元スポット日・共通日・S₀・換算値、両通貨のUSDハブ構築物IDと両日の係数を持つ。採用入力の組（market_id,quote_key,decision_id,quote_version_id）は固定市場のmarket_quote、ハブIDは同市場の採用構成に照合する。辺の数・順・向きはR3と契約ペアから求める。決済済みの評価値と空の辺はAPIのSETTLED分岐に一致させる。 |
-| report_resultと換算根拠 | 試行内で1単位・報告通貨につき1行。各寄与に同試行・版・元通貨のPVを結ぶ。MARKET_SPOTの換算根拠は固定市場の当該原通貨→報告通貨の経路と両通貨の版を保存し、辺には価格明細と同じ来歴を持たせる。両寄与と合計が有限で揃って報告成功1件。換算だけの失敗では報告額NULL・診断付き1件とし、原通貨結果を成功のまま保持する。報告未指定・原通貨失敗は報告行0。失敗原因・版を過去の採用CSVまで照会できる。 |
+| fx_valuation_detail・相場の辺 | 親PK（job_id,attempt_id,trade_id）、条件版、固定market_id、状態、各評価値。BASE／QUOTEの両結果へ版・通貨を含む複合FKを張る。残存時の両割引IDは同市場のmarket_componentに（市場,構成キー,ID）で結び、構成の受払・担保通貨を照合。辺は親キー＋経路順をPKとし、原ペア・向き・S・採用判断／クォート版・元スポット日・共通日・S₀・換算値、両通貨のUSDハブ構築物IDと両日の係数を持つ。採用入力の組（market_id,quote_key,decision_id,quote_version_id）は固定市場のmarket_quote、ハブIDは同市場の採用構成に照合する。辺の数・順・向きはR3と契約ペアから求める。決済済みの評価値と空の辺はAPIのSETTLED分岐に一致させる。 |
+| report_resultと換算根拠 | FXの物理表は試行内で1単位・指定報告通貨につき1行。各寄与に同試行・版・元通貨のPVを結ぶ。MARKET_SPOTの換算根拠は固定市場の当該原通貨→報告通貨の経路と両通貨の版を保存し、辺には価格明細と同じ来歴を持たせる。両寄与と合計が有限で揃って報告成功1件。換算だけの失敗では報告額NULL・診断付き1件とし、原通貨結果を成功のまま保持する。報告未指定・原通貨失敗は報告行0。経路が揃わなければ寄与は固定市場IDと不足原因を持ち、レート・日付NULL、辺0件。レート確定後の積の範囲超過なら全辺を残す。 |
 
-**公開境界。** 結果とその子の各書込み・終端更新でワーカーはrunの親ロック下で現行attemptとDB時計のリースを照合する。終端のDB検査はcontext_memberから期待する（取引,条件版,原通貨）の集合を作り、公開候補の同じjob・attemptの実集合と両方向に比較する。余分な通貨・片脚欠落・版混在・成功と失敗の混在を拒否する。残存FX成功なら有限なPV 2行・該当CF各1行・取引明細1件・経路全辺、決済済み成功ならゼロ2行・CFと辺0・SETTLED明細1件。FX失敗は同じ原因で両通貨額NULL、正式CF・商品明細・報告行0。取引別の成功S／失敗Fからrunの件数を照合し、対象数=S+F>0。F=0ならCOMPLETED、S>0かつF>0ならCOMPLETED_WITH_ERRORSとして現行試行を公開する。報告指定時は原通貨成功単位と報告親の集合、各報告親の2寄与とその成否も照合する。S=0のALL_UNITS_FAILEDは公開試行IDをNULLに保ち、同じ終了試行から取引ごとに確定診断を記録する。旧試行・取消の途中計算は正式結果に含めない。
+**実装単位3で追加する物理表と移行。**
+
+| 表 | キー・生成元 |
+|---|---|
+| output_unit | PVはunit_id=trade_id、PK(job_id,unit_id)。evaluation挿入時にDBトリガがそのcontext_memberから取引・条件版を写す。受付拒否は対象の計算結果を生成しない。evaluationにUNIQUE(job_id,context_id)、context_memberにUNIQUE(context_id,trade_id,trade_version_id)を設け、両方を同じcontext_idで複合FK参照する。 |
+| unit_currency | PK(job_id,unit_id,result_ccy)、同じoutput_unitへのFK、単位内のseqを一意とする。通貨と順番は契約版から決め、FXはBASE=1・QUOTE=2、単一通貨はcf_ccyの1行。対象単位・通貨はジョブ受付の同一トランザクションで固定し、再実行は元の条件から新ジョブ用に作る。 |
+| run.failed_attempt_id | 全件計算失敗を確定する評価試行のUUID。(run_id,failed_attempt_id)はattempt(run_id,attempt_id)への複合FK。FAILEDかつALL_UNITS_FAILEDの評価だけ非NULLで、published_attempt_idはNULL。その他はfailed_attempt_idがNULL。 |
+| job_unit_error | PVのPK(job_id,unit_id)はoutput_unitへのFK。確定元attempt_id、source_ccy（FXはBASE、単一通貨はその通貨）、diagnostic_codeを必須とする。(job_id,attempt_id,unit_id,source_ccy)から同じ取引のunit_resultの既存PKへ複合FKを張る。終端処理で元行のpv IS NULL・コード一致と全必要通貨の同じ失敗を検査する。1取引1診断をunit_currencyへ展開してUNIT_ERRORSの通貨行を返す。部分失敗の失敗行にも同じ診断元を使う。 |
+| 評価・換算の参照先 | market_componentにUNIQUE(market_id,component_key,artifact_id)、market_quoteにUNIQUE(market_id,quote_key,decision_id,quote_version_id)を用意して価格・換算の辺から参照する。版まで含む結果FKに対応する同列のUNIQUEをunit_resultにも設ける。 |
+
+旧ダンプ移行では、既存evaluationと固定context_memberからoutput_unit・unit_currencyを補う。部分失敗はrun.published_attempt_id、全失敗は `run.status='FAILED' AND run.reason='ALL_UNITS_FAILED'` かつ `attempt.run_id=run.run_id AND attempt.attempt_no=run.attempt_no AND attempt.reason='ALL_UNITS_FAILED' AND attempt.ended_at IS NOT NULL` の一意の試行を使う。全失敗ではこの試行をrun.failed_attempt_idに固定する。その試行（部分失敗は公開試行）の診断付き失敗行だけからjob_unit_errorを作り、対象版・通貨・件数が一致しなければ移行をロールバックする。取消・基盤障害・受付拒否の確定診断は0件。移行後は確定診断に保存した試行IDから読む。旧単一通貨の報告行は公開PVからAPIが構成するので、旧ダンプ・旧実行物の再実行とも換算の物理行は不要。
+
+**DBによる試行の書込みと公開。**
+
+1. FX対象の有無はevaluation→固定context_member→trade_versionで決める。FXを含むジョブのunit_result・pv_cfと、新しいFX価格・辺・報告・寄与の各試行行にはBEFORE INSERTトリガを置く。親runをSELECT FOR UPDATEしてから、RUNNING、published_attempt_id IS NULL、current_attempt_id=行のattempt_id（非NULL）、lease_until IS NOT NULLかつlease_until ≥ clock_timestamp()を検査する。対象外の取引・版・通貨は拒否する。試行行は追記専用とし、訂正・再試行は別試行で行う。旧単一通貨のみのunit_result・pv_cf・観測行にはこのFX用の挿入条件を課さず、既存の試行保存経路を維持する。
+2. 計算結果又は単位診断を確定する終端（COMPLETED、COMPLETED_WITH_ERRORS、FAILEDかつALL_UNITS_FAILED）へのrunのBEFORE UPDATEでは、ロック取得後のOLDから同じ状態・現行試行・期限条件を再検査する。完了2状態はNEW.published_attempt_id、FX全失敗はワーカーが終端UPDATEで渡したNEW.failed_attempt_idが、非NULLのOLD.current_attempt_idと一致することを要求する。これで新旧両試行の件数が同じ全失敗でも、旧試行からの更新を拒否できる。全失敗時はNEW.published_attempt_id IS NULL。旧単一通貨の実行物が全失敗時にfailed_attempt_idを指定しない場合だけ、DBが親ロック下のOLD.current_attempt_idで補う。回収による再待機・基盤障害・取消には既存の状態遷移を適用する。
+3. その試行の実際の（取引,条件版,原通貨）とコンテキストから求めた集合を双方向に比較する。同じFX取引に成功・失敗を混在させない。残存成功は有限PV 2行・契約に一致するCF各1行・価格明細1件・経路全辺。決済済み成功はゼロ2行・CFと辺0・SETTLED明細1件。価格明細・報告寄与の親PVは全て同じ試行の成功行（pv IS NOT NULL）でなければ公開を拒否する。失敗取引は同じ診断で両通貨額NULL、CF・価格・報告行は各0。
+4. context.report_ccy IS NULLなら当該試行のreport_resultと子は0件。指定時は原通貨成功のFX単位と報告親を一対一で突合し、指定通貨・元版・順序付き2寄与とAPIの状態別の根拠を検査する。換算失敗も報告親1件。取引ごとに数えた対象数=S+F>0、成功数S・失敗数FとNEWの3件数が完全一致し、F=0ならCOMPLETED、S>0かつF>0ならCOMPLETED_WITH_ERRORS、S=0ならALL_UNITS_FAILEDを要求する。
+5. 終端トリガが同じトランザクションで失敗単位ごとのjob_unit_errorを確定し、attempt_idは部分失敗のpublished_attempt_id又は全失敗のfailed_attempt_idと一致させる。旧版ワーカーのrun終端更新でも同じ転記を行う。確定診断と固定された対象・通貨の表への直接書込みをアプリに許さず、移行後の生成は該当DBトリガに限る。終端済みrunの公開・確定診断の参照先を後から変更できない。検査不合格は終端更新・診断転記を一括で取り消す。
 
 復元試験では、旧単一通貨ジョブと新しいFXジョブを同じ復元先で照会する。2通貨の契約受払から価格用曲線、相場の原行、生成試行へ逆引きし、複製した市場で流用中の曲線も元の生成IDを返す。元条件再実行は同じ契約版・市場・Fixing集合・R3・設定・評価版を使用する。[APIと状態別明細](execution_api.md#現物受渡fxの登録と評価)
 
