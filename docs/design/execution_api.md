@@ -62,7 +62,7 @@ I1の2行目は `raw_value="1.000000", raw_unit="%", normalized_value="0.01", no
 | `listMarkets` GET `/markets`、`getMarket` GET `/markets/{market_id}` | 検索は `market_id,market_date,state,usable,sort`（例 `sort=-locked_at`）。詳細は指定版に固定 | 一覧は200の共通一覧。詳細は200 `MarketDetail` に親市場、入出力版、`components[], quotes[], build_attempts[], qa_runs[], stop, actions[]`、利用ジョブID。入力の `import_id,row_no,decision_id` から原行へ戻れる |
 | `replaceMarketQuotes` PATCH `/markets/{market_id}/quotes` | DRAFT。例 `{expected_revision,replace_decision_ids:[採用QZ2],remove_quote_keys:[],reason}`。対象キーだけを入れ替える | 200、新revision、再構築を要する構成と無効になったQA。段階2では差替え後の構築用Fixingの充足状況も返す。OISの依存が同じならD1を保持 |
 | `startBuild` POST `/markets/{market_id}/builds`、`getBuild` GET `/builds/{build_attempt_id}` | DRAFT。`{expected_revision,component_keys:["JPY_DISCOUNT","ISSUER_Z"]}`。この2キーはB1内で割引（JPY,JPY）と発行体の信用調整を識別する。部分構築では対象を選べる | 202 `{build_attempt_id,market_id,state:BUILDING}`。詳細200に試行状態・対象・ノード・依存・B1/R1/構築用Fixingとロジック版・診断。D1だけ成功なら市場はDRAFT、全必須完了でQA_PENDING |
-| `runMarketQa` POST `/markets/{market_id}/qa` | QA_PENDING（B3のFX範囲では全構成を流用できるDRAFTも可）。`{expected_revision}`。対象構築物と試行を固定して計測し、保存時に再照合 | 201 `{qa_id,market_id,state,passed,checks[]}`。必須QA不合格も実施結果として201・QA_FAILED。各行に `check_no,artifact_id,input_value,model_value,residual,unit,tolerance,severity,passed` |
+| `runMarketQa` POST `/markets/{market_id}/qa` | QA_PENDING（B3のFX・先物範囲では全構成を流用できるDRAFTも可）。`{expected_revision}`。対象構築物と試行を固定して計測し、保存時に再照合 | 201 `{qa_id,market_id,state,passed,checks[]}`。必須QA不合格も実施結果として201・QA_FAILED。各行に `check_no,artifact_id,input_value,model_value,residual,unit,tolerance,severity,passed` |
 | `ackWarning` POST `/markets/{market_id}/qa/{qa_id}/acknowledgements`、`lockMarket` POST `/markets/{market_id}/lock` | QA_PENDING。警告確認は `{expected_revision,check_no,reason}`、ロックは `{expected_revision,qa_id,reason?}`。警告の許容理由は項目単位で必須、ロック時の補足は任意 | 確認201、ロック200。ロック時に採用集合・必須構成・試行・合格QA・全警告の確認を突合し、ロック時刻と監査を一括保存。未完了・古いQAは409、必須不合格は警告として許容不可 |
 | `returnMarketDraft`／`discardMarket` POST 市場パス末尾 `/return-to-draft`／`/discard` | `{expected_revision,reason}`。BUILD_FAILED・QA_PENDING・QA_FAILEDから差戻し／破棄可、DRAFTからも破棄可 | 200、新状態と残作業。BUILDINGとLOCKEDからの差戻し・破棄は409 |
 | `cloneMarket` POST `/markets/{market_id}/clones`、`stopMarket` POST `/markets/{market_id}/stop` | LOCKED。複製は `{expected_revision,reason}`、利用停止は `{expected_revision,successor_market_id:M2,reason}`（後継は任意） | 複製201に新ID M2・DRAFT・親M1。停止200にM1・LOCKEDと `stop={stopped_at,reason,successor_market_id}`。旧結果を参照可能。ロック済み版への入力変更・再構築・QA再実行は409 |
@@ -743,9 +743,9 @@ B3のFX範囲は `FX_CSA_SYN`。既存の市場API・X-Operation-Id・expected_r
 
 #### 市場・構築・取込の応答型
 
-OpenAPIは市場詳細（更新操作が返す詳細を含む）、構築詳細、QA実行結果の各トップレベルに必須の `market_format` を追加し、`LEGACY`（B1/B2）と `MULTI_CSA`（B3のFX範囲）を判別する。生成型でもこの値で絞り込めるよう各応答をoneOfとする。LEGACYのcomponents・artifacts・checksは従来の項目とnull規約を使う。例えば旧BUILTはparent_artifact_idとannual_spreadを必ず返し、旧MISSINGはcomponent_key・state・artifact_idだけを返す。正しい日付を付けた旧市場のgetMarketは従来どおり200で、curve_dateを無視する。
+OpenAPIは市場詳細（更新操作が返す詳細を含む）、構築詳細、QA実行結果の各トップレベルに必須の `market_format` を追加し、`LEGACY`（B1/B2）と `MULTI_CSA`（B3のFX範囲）を判別する。先物用には[EUR_STIRの分岐](#euribor先物の登録決済評価)を追加する。生成型でもこの値で絞り込めるよう各応答をoneOfとする。LEGACYのcomponents・artifacts・checksは従来の項目とnull規約を使う。例えば旧BUILTはparent_artifact_idとannual_spreadを必ず返し、旧MISSINGはcomponent_key・state・artifact_idだけを返す。正しい日付を付けた旧市場のgetMarketは従来どおり200で、curve_dateを無視する。
 
-B3の `components[]` はstateでMISSING／BUILT、BUILT内はconstruction_methodで次の3型を判別する。すべてのセルで `component_key,state,artifact_id,role=DISCOUNT,cf_ccy,collateral_ccy,construction_method` が必須。MISSINGはartifact_id=null、通貨・方式は公開BUILDから引く。下表の「追加項目」は該当型だけに含め、他の型ではキーを省く。B3では単一入力・単一親の旧列とannual_spreadを返さない。
+MULTI_CSAの `components[]` はstateでMISSING／BUILT、BUILT内はconstruction_methodで次の3型を判別する。すべてのセルで `component_key,state,artifact_id,role=DISCOUNT,cf_ccy,collateral_ccy,construction_method` が必須。MISSINGはartifact_id=null、通貨・方式は公開BUILDから引く。下表の「追加項目」は該当型だけに含め、他の型ではキーを省く。B3では単一入力・単一親の旧列とannual_spreadを返さない。
 
 | 型 | 追加項目 |
 |---|---|
@@ -755,7 +755,7 @@ B3の `components[]` はstateでMISSING／BUILT、BUILT内はconstruction_method
 | USD_HUB | 原点を含むnodes、直接入力4件、親2件、pair・spot_date・spot_cash |
 | DERIVED | nodes=[]、inputs=[]、親3件、formula_version |
 
-B3では `getImport.rows[]`、`listQuotes.items[]`、`getMarket.quotes[]` に同じ `normalized_unit,quote_role` を返す。用途は `CALIBRATION` 又は `QA`。getImportの版を作れなかった原行では両項目ともnull。旧正常行の正規化単位はdecimal、用途はCALIBRATION。getBuild.artifacts[]は当該試行が新規生成したBUILTだけを返す。
+B3では `getImport.rows[]`、`listQuotes.items[]`、`getMarket.quotes[]` に同じ `normalized_unit,quote_role` を返す。FX範囲の用途は `CALIBRATION` 又は `QA`、先物の清算価格は `SETTLEMENT`。getImportの版を作れなかった原行では両項目ともnull。旧正常行の正規化単位はdecimal、用途はCALIBRATION。getBuild.artifacts[]は当該試行が新規生成したBUILTだけを返す。
 
 **構築対象と件数**　B3のDRAFTでは、重複・範囲と状態を検証した後、要求のうち現revisionで有効なBUILTを流用する。1本以上MISSINGなら202、`getBuild.requested_component_keys` は元の要求、`component_keys` は今回生成するキーだけ。target_countと成功時のsuccess_count、artifacts[]の件数はすべて生成対象数。9本を指定して5本流用なら各4。getBuildはtarget_count・success_countをrunから返す。選択がすべて有効なBUILTなら422 `NO_BUILD_TARGET`、新規受付・試行0、状態とrevisionを保持する。9本が揃ったDRAFTはrunMarketQaに進める。QA_PENDING等のDRAFT以外は先に状態競合409とする。B1/B2の全選択時の受付・対象件数には従来の規約を適用する。
 
@@ -839,6 +839,42 @@ product_details[]は成功FXごとに1件。pairは契約順の文字列（例 U
 旧単一通貨PV（JPY割引債・IRS等）のproduct_detailsは[]。報告JPYを指定した場合は、公開済みの各成功取引のJPY結果から1寄与の報告行を読み出し時に構成する。PVが非ゼロならIDENTITY、ゼロならZEROで、いずれも換算成功1件に数える。同じ丸め前の額を従来の順序・精度で合計するので、report_totalは従来のtotals_by_ccyのJPY額（成功ゼロ額だけなら0）に一致する。原通貨失敗取引は報告対象外。UNIT_ERRORS／NO_RESULTでは報告行0件・両件数0・report_total=null。
 
 原通貨評価の片脚又は必須の理論明細が計算不能ならその取引は失敗1件。部分失敗（OFFICIAL）と全件計算失敗（UNIT_ERRORS）の両方で当該取引の2通貨行に同じ診断、pv=null・cashflows=[]を返す。当該取引のproduct_detailsと報告行は0、totals_by_ccyは成功取引だけで集計する。全失敗時は確定した取引別診断と必要通貨から失敗行を返し、totals_by_ccy={}。NO_RESULTでは全結果配列が空、totals_by_ccy={}、report_total=null。取引版・市場・試行の結合条件は[保存と公開](data_model.md#fxフォワードの契約と評価試行の保存)による。
+
+### EURIBOR先物の登録・決済・評価
+
+**市場データ。** 市場・構築・QA応答のmarket_formatにEUR_STIRを追加する。構成キーEUR_OIS・EURIBOR_3M・EUR_HW1FのroleはDISCOUNT・FORECAST・MODEL_PARAMETER、construction_methodはOIS・PAR_FRA・HW1F_CONSTANT。共通のstate・artifact_idと、割引はcf_ccyとcollateral_ccy、予測・モデルはindex_id=EURIBORとtenor=3Mを返す。BUILTは生成試行・構築ロジックと入力の来歴（build_logic_id,inputs[],dependencies[]）・Fixing集合・有効期間・nodesを持つ。モデルのnodesは空で、有効日は市場日、parameters[]にname、value（正規化十進文字列）、unit、decision_idをa・sigmaの順に返す。curve_date指定時は割引にdiscount_at_date、予測にforecast_at_date={date,df}を返し、MISSINGは値null、モデルは日付照会対象外とする。getBuildは新規生成分だけを返す。
+
+listQuotesで清算価格を検索する追加条件はcontract_spec_id、clearing_date_from、clearing_date_to、任意のprice_kind（DAILY／FINAL）。当該候補・市場の採用行にcontract_spec_id、delivery_month、clearing_date、price_kindを付ける。
+
+runMarketQaとgetMarketのQA行は共通型を使う。OISとFRAはREPRICE（各満期、bp）、a・sigmaはPARAMETER（市場日、1/year・rate/sqrt_year）とし、component_key,quote_keyとその構築物・入力版を返す。清算価格のみ差替えたDRAFTは全必須構成が有効なら直接runMarketQaを受け付ける。各市場範囲の行数は[シードと保存規約](data_model.md#euribor先物の入力版と清算明細の保存)による。
+
+**取引登録。** R3の先物用参照セットと仕様IDをgetRefSetから選ぶ。次は初回作成の例。2つのUUIDは公開シードの実IDに置き換える。
+
+```json
+{
+  "product":"STIR_FUTURE","book_key":"SYN-BOOK-1","ref_id":"00000000-0000-4000-8000-000000000003",
+  "trade_date":"2025-06-13","effective_from":"2025-06-13T08:00:00Z",
+  "terms":{"contract_spec_id":"00000000-0000-4000-8000-000000000031","delivery_month":"2026-06","side":"BUY","contracts":8,"trade_price":"95.960"}
+}
+```
+
+| 操作 | 入力・応答と検証 |
+|---|---|
+| createTrade／updateTradeDraft | 作成はproductのみで可。termsの省略・null・{}はいずれも201、terms={}。共通入力は上例の4欄と任意のtraded_at（オフセット付き約定時刻）。termsは上例の5欄。contractsは1～2147483647の厳密なJSON整数で真偽値・文字列を拒否。trade_priceは有限でnumericに入るASCII十進文字列（全体一致）。delivery_monthはYYYY-MM。別商品の入力（名目・CF通貨・担保通貨等）、未知のキーはnullでも422 INVALID_FIELDと項目パス。PATCHは版のdraft_tokenを照合し、省略は保持、nullは解除し、成功200。下書きのtermsには入力済みキーだけを返す。 |
+| previewTrade／commitTrade | ブック・公開参照版・約定日・発効時刻・terms全欄を要求。仕様が同じref_id・限月で有効、約定日が取引営業日かつ上場期間内、価格が正確に取引ティックの整数倍であることを検査する。H当日はtraded_at必須で最終取引時刻未満、指定時は約定時刻をロンドンに換算した日付がtrade_dateと一致。価格を100以下に制限しない。422はterms.trade_price、terms.delivery_month、traded_at等の原因欄。両操作とも200で仕様から解決したEUR、乗数、H/U/V、最終取引時刻を表示、payments=[]。取引確定は版・監査・操作受付を一括保存する。 |
+| listTrades／getTradeVersion | product別oneOf。先物の一覧は版識別・状態・共通入力・terms、仕様から解決したcf_ccy、collateral_ccy（EUR、未解決はnull）。side・notional・settlement_date・maturity_date・issuer_key・redemption_amount・purchase_amount・payment_rule・csa_idは省略。cf_ccy検索はEUR、sort=maturity_dateはH、sort=notionalの先物キーはNULLで末尾、同値はtrade_id順。詳細はさらにresolved_contract（contract_spec_id,delivery_month,ccy,collateral_ccy,multiplier,trade_tick,last_trade_at,observation_date,index_start,index_maturity。末尾3日付はH,U,V。未解決はオブジェクトがnull）、payments、history、job_idsとvm_statements[]（同取引のstatement_id・version_no・coverage_through・recorded_at、版番号降順）を返す。記録済み受払は個別のgetVmStatementで読む。 |
+
+**VM決済明細。** createVmStatementとgetVmStatementは[上表のパスと本文](#マルチcsaと先物のapi)を使う。POSTのreceiptsは必須で、確認対象日までに存在する**全受払のスナップショット**を送る。対象日だけを進めるときも全行を送る。初版のprevious_statement_idは明示null。新版は直前版のIDを必須とし、親ロック下で照合する。同じ取引の古い前版は409、別取引のIDは422。実際の追加入出金は新しいreceipt_key、記載訂正は同じキー。旧行の変更、誤登録行を除く訂正、前版のcoverage_through以前をpaid_onとする受払の追加は理由必須。実際の返金は元行を保持し、新規行のreverses_receipt_keyで同じ取引・版・清算日の元行を参照する。逆符号、元行の決済日以降、自己・循環参照なしを検査する。未決済の確認は空配列で表せる。receipt_key・sourceは空白のみ不可、ccyはEUR、amountはPostgreSQLのnumericで正確に表現できる符号付き非ゼロの有限十進文字列。日付・重複・参照不正は422と該当欄。エラーで明細版・受払・監査は増えない。
+
+201／GET 200はtrade_id、statement_id、version_no、previous_statement_id、coverage_through、source、reason、recorded_at、receiptsを返す。受払にはreceipt_key・clearing_date・paid_on・十進額・通貨・reverses_receipt_key（元行なしはnull）、順序はclearing_date,paid_on,receipt_key。別取引のパスで版をGETすれば404。同じX-Operation-Id・同じ要求の再送は前版検査より先に元の応答を返し、別内容は既存の409。取引版の編集トークンはVM明細の追加で変えない。
+
+**PV確認と結果。** 既存のpreviewFixingRequirements（purpose=PV）、confirmPv、startPv、getPvResults、replayJobを使う。対象商品・価格モデル・参照版・BUILD・EXECUTIONの対応を検証し、先物にFX用P3を指定すると422 INVALID_SETTING。先物のFixingプレビューは必要／不足0・items=[]。通常確認では取引業務時点と記録締切で確定契約を解決し、同じ一貫読取りで次を固定する。
+
+1. EXPLICIT又はLATESTの適格なロック市場、契約仕様、当該取引の決済明細1版。H前は市場原点=評価日が必須。t≥Hは市場日≤評価日の清算用市場も使える。約定日以後の各清算営業日にDAILY又はFINALを1件選ぶ。選択対象は市場に固定された採用判断で、同じ系列・限月・日付でも種別違いは別入力。
+2. 清算価格欠落は422 MISSING_SETTLEMENT_PRICE（trade_version_id,contract_spec_id,clearing_date,price_kind）。明細不足は422 VM_STATEMENT_INCOMPLETE（trade_version_id,contract_spec_id,coverage_through、不在はnull）。記録締切以前の最新明細で判定し、後日の入出金は集計から外す。H前だけ予測不足はMISSING_CURVE（index_id,tenor）、パラメータ不足はMISSING_MODEL_PARAMETER（parameter_name=a又はsigma）。同時に不足するQ・各パラメータはissuesにすべて含める。Qの範囲外はCURVE_OUT_OF_RANGEと対象日・構成キー・有効両端を返す。H前の市場日不一致はINCOMPATIBLE_MARKET、設定外の報告通貨はINVALID_REPORT_CCY。確認失敗はコンテキスト・ジョブ0件。成功200のconfirmPvとgetContextではmembers[]の先物各要素にfuture_inputsを返す。契約・明細はcontract_spec_id,statement_id、価格列はsettlement_prices[]（clearing_date,price_kind,decision_id,quote_version_id）、理論入力はindex_curve_id,model_parameter_id（H以降は両方null）。startPvは202。取引ごとの確定入力に後から明細を結び直さない。
+3. getPvResults.itemsは成功1取引につきEURの1行、model=EURIBOR_FUTURE_HW1F、pvは未決済残高の有限JSON数値、cashflows=[]、債券価格関連欄はnull。報告EURなら既存のIDENTITY／ZEROで1寄与、未指定なら報告行0件。成功した先物のproduct_detailsはproduct・trade_id・trade_version_id・contract_spec_id・contracts_signed・multiplier・statement_id・vm_open・vm_currency・vm_days・theory・final_quote_version_id・theory_reasonを必須とする。
+4. vm_daysは日付昇順でclearing_date,price_kind,base_price,base_trade_version_id,base_quote_version_id,settlement_price,decision_id,quote_version_id,accrued_vm,paid_vm,open_vm,receiptsを返す。比較元の2 IDは初日が取引版、それ以降は前清算日の価格版だけが非null。採用価格の版からCSV原行を取得でき、初日の比較元だけは約定取引版に戻る。receiptsは固定statement_id内の該当日でpaid_on≤tの行。価格ポイント・契約乗数・台帳金額・vm_openは正確な十進文字列。H前のtheoryは[既定の6項目](#マルチcsaと先物のapi)にa,sigma,h,u,v,delta,q_u,q_vを加え、評価値は丸め前の有限JSON数値。最終版IDと理由はnull。H以降はtheory=null、final_quote_version_idに採用FINAL、theory_reason=FINAL_SETTLEMENTを返す。
+5. 理論と台帳のいずれかが計算・保存範囲を超える場合（正確な非ゼロ額が評価用float8でゼロになる場合を含む）はNON_FINITE_RESULTの取引失敗1件。pv=null、商品明細・報告行・CFは0件。部分失敗／全失敗・試行リース・旧版互換は[結果の公開契約](#現物受渡fxの登録と評価)を継承。元条件再実行は元のcontext_idで新job_idとなり、清算版・決済版・予測曲線・モデル入力・評価実行物の各IDを引き継ぐ。
 
 ## 日次PLとリスクのAPI
 

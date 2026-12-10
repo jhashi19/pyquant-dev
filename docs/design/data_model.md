@@ -374,7 +374,7 @@ ACCRUEDは評価日tを含む当期（A<t<B）の契約観測oのうち `o.appli
 
 ### マルチCSAの構築物とQAの保存
 
-先行商品の移行後、次の未使用番号で追加する。市場の構成キーと（受払通貨,担保通貨）の対応、銘柄別の用途・単位・日程・依存役割、必須QAは公開BUILDの正本とする。設定公開時に全9組の一意性、R3のペア・カレンダー、必須銘柄の存在、親のキー・通貨対応と循環なしを検証する。以下の制約は新形式のB3に適用する。
+先行商品の移行後、次の未使用番号で追加する。市場の構成キーと（受払通貨,担保通貨）の対応、銘柄別の用途・単位・日程・依存役割、必須QAは公開BUILDの正本とする。設定公開時に全9組の一意性、R3のペア・カレンダー、必須銘柄の存在、親のキー・通貨対応と循環なしを検証する。以下の9構成・FX用QAの制約はFX_CSA_SYNのB3に適用する。
 
 **参照版と公開設定**　`seed --stage 2 --profile multi-csa` は次の4版をすべてv1として作る。各setting.ref_idは同じ公開R3を指す。R3の適用開始は2020-01-01T00:00:00+09:00、試験時計で観測締切以前に公開する。同じキー・版・内容の再投入は同じIDを返す。
 
@@ -427,9 +427,9 @@ quote_versionにはnormalized_unitとquote_roleを必須で保存し、normalize
 3. B3のartifactは生成元のrunとworkerのattempt_idを複合FKで結び、sealed=falseでのみ挿入する。DBトリガが現行BUILDING・revision一致・当該runのRUNNING／現行attempt・期限内を検査する。子3表は挿入時に親をロックし未封印を確認、UPDATE／DELETEを拒否する。既存の一律のartifact更新禁止はB3のfalse→trueだけ許し、他の列は同一であることを検査する。封印時にノード日・値、直接入力と生成時の判断、役割・親IDの完全一致を照合。親はすべて封印済みで、固定した流用親又は同試行で先に作った親に限る。遅延制約トリガで未封印のままのコミットを拒む。旧構築物は移行で来歴を補完して封印済みとする。
 4. market_componentへの新規採用は上の現行試行が生成した封印済みIDを要求する。別試行のIDを挿す例外は複製時に限り、専用の複製処理でLOCKED親の同一キーの採用行を、新規DRAFTに同一トランザクションで写す。原点・R3・B3・実行物・必要なFixing・直接入力と親が一致することを検査する。複製による流用はDBの複製関数に限定し、通常の採用トリガは現行試行からの挿入だけを許す。完了更新時にも上記ロック下でDB時計と試行を再検査し、失効なら生成・子・採用のトランザクション全体を取り消す。旧試行が既存の採用行を書き換える経路は設けない。
 
-**QAの確定と市場ロック**　B3のqa_runも同一トランザクションで未封印から封印する。採用集合（quote_key,decision_id,quote_version_id）、構成集合（component_key,artifact_id）と役割別の親、checksとその子を確定する。原行は固定したquote_versionからimport_id・row_noで引く。子の追加は未封印の親をロックして行い、遅延制約で未封印のコミットを拒否する。封印時に[種別ごとの対象・代表ID・原行・辺](execution_api.md#qa実行と履歴のチェック行)の集合、115行の業務キーの過不足・重複、数値・診断・閾値・passedと総合合否を検査する。封印済みqa_runの更新・削除と、その子の追加・更新・削除をDBで拒否する。再QAは市場親ロック下で新ID・市場内単調増加のqa_seqを採番し、封印と現行参照の切替を一括保存する。警告確認は別の追記行を現行qa_idとcheck_noに結ぶ。必須失敗に確認は付けられない。B1/B2のQA_PENDINGでは従来のqa_check更新・警告確認経路を保つ。
+**QAの確定と市場ロック**　B3のqa_runも同一トランザクションで未封印から封印する。採用集合（quote_key,decision_id,quote_version_id）、構成集合（component_key,artifact_id）と役割別の親、checksとその子を確定する。原行は固定したquote_versionからimport_id・row_noで引く。子の追加は未封印の親をロックして行い、遅延制約で未封印のコミットを拒否する。封印時に[種別ごとの対象・代表ID・原行・辺](execution_api.md#qa実行と履歴のチェック行)の集合、FX_CSA_SYNの115行の業務キーの過不足・重複、数値・診断・閾値・passedと総合合否を検査する。封印済みqa_runの更新・削除と、その子の追加・更新・削除をDBで拒否する。再QAは市場親ロック下で新ID・市場内単調増加のqa_seqを採番し、封印と現行参照の切替を一括保存する。警告確認は別の追記行を現行qa_idとcheck_noに結ぶ。必須失敗に確認は付けられない。B1/B2のQA_PENDINGでは従来のqa_check更新・警告確認経路を保つ。
 
-B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNULLを取る生成列b3_qa_idを使い、`(market_id,revision,b3_qa_id)` からqa_runの `UNIQUE(market_id,revision,qa_id)` へ複合FKを張る。QA失効はrevision変更と同時に参照をNULLにする。DBはB3のLOCKEDへの直接INSERTを禁止し、UPDATEの遷移トリガでOLD.state=QA_PENDING、NEW.qa_id=OLD.qa_idかつ非NULL、revision・入力条件の不変、同じ市場・revisionで最新の封印済みQA（qa_seqが最大）を要求し、そのpassed=trueを検査する。同一revisionで旧qa_idを先に親へ戻してもロックできない。市場親ロック下で現採用の判断・版・9構成・親IDをスナップショットと双方向の集合差で照合し、全必須合格と警告確認を検査する。必須構成数は公開BUILDから取る。すでにLOCKEDの市場には従来の停止操作だけを許す。旧ダンプの移行と新ダンプの復元では旧JPY債の98万円、新市場の各親と流用元の生成試行を元IDで照会する。[受入手順](acceptance.md#マルチcsa市場の構築と訂正の受入手順)
+B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNULLを取る生成列b3_qa_idを使い、`(market_id,revision,b3_qa_id)` からqa_runの `UNIQUE(market_id,revision,qa_id)` へ複合FKを張る。QA失効はrevision変更と同時に参照をNULLにする。DBはB3のLOCKEDへの直接INSERTを禁止し、UPDATEの遷移トリガでOLD.state=QA_PENDING、NEW.qa_id=OLD.qa_idかつ非NULL、revision・入力条件の不変、同じ市場・revisionで最新の封印済みQA（qa_seqが最大）を要求し、そのpassed=trueを検査する。同一revisionで旧qa_idを先に親へ戻してもロックできない。市場親ロック下で現採用の判断・版・必須構成（FX_CSA_SYNでは9）・親IDをスナップショットと双方向の集合差で照合し、全必須合格と警告確認を検査する。必須構成数は公開BUILDから取る。すでにLOCKEDの市場には従来の停止操作だけを許す。旧ダンプの移行と新ダンプの復元では旧JPY債の98万円、新市場の各親と流用元の生成試行を元IDで照会する。[受入手順](acceptance.md#マルチcsa市場の構築と訂正の受入手順)
 
 ### FXフォワードの契約と評価試行の保存
 
@@ -465,6 +465,28 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 5. 終端トリガが同じトランザクションで失敗単位ごとのjob_unit_errorを確定し、attempt_idは部分失敗のpublished_attempt_id又は全失敗のfailed_attempt_idと一致させる。旧版ワーカーのrun終端更新でも同じ転記を行う。確定診断と固定された対象・通貨の表への直接書込みをアプリに許さず、移行後の生成は該当DBトリガに限る。終端済みrunの公開・確定診断の参照先を後から変更できない。検査不合格は終端更新・診断転記を一括で取り消す。
 
 復元試験では、旧単一通貨ジョブと新しいFXジョブを同じ復元先で照会する。2通貨の契約受払から価格用曲線、相場の原行、生成試行へ逆引きし、複製した市場で流用中の曲線も元の生成IDを返す。元条件再実行は同じ契約版・市場・Fixing集合・R3・設定・評価版を使用する。[APIと状態別明細](execution_api.md#現物受渡fxの登録と評価)
+
+### EURIBOR先物の入力版と清算明細の保存
+
+実装時に `seed --stage 2 --profile euribor-future` で次の版を2025-06-12までに公開する。R3・B3・P3は形式の世代を指す。先物は次の専用キーのv1を使用する。同じ内容の再投入で参照版・設定・仕様IDを引き継ぐ。
+
+| 公開キー | 収録内容 |
+|---|---|
+| REFERENCE EUR_STIR | scopesはEUR_STIR_LIVE・EUR_STIR_FINAL。EUR、SYN-BOOK-1、EUR翌日物（ESTR、ON）とEURIBOR（3M）、取引所・清算用と指数用の土日休カレンダー。future_specsの要素にcontract_spec_id、ICE Futures Europe／I、delivery_month=2026-06、上場期間、最終取引時刻とゾーン、H・U・V、指数・テナー、清算通貨EUR、EUR担保、multiplier=2500、trade_tick=0.005、最終価格刻み0.001と丸め規約を登録する。試験用の約定可能期間は2025-01-02からHの取引終了まで。getRefSetで公開済み要素を取得する。 |
+| BUILD EUR_STIR_LIVE／EUR_STIR_FINAL | 設定と市場範囲は同名。構成キーはEUR_OIS（割引）、EURIBOR_3M（予測）、EUR_HW1F（モデル）。両方にEUR担保のEUR OISを持ち、各市場日の原点から1年・2年の年応当日（試験では営業日）に1回払い、ACT/360、log係数を線形補間する。LIVEはさらにEURIBOR/3M用の単一FRA（U,V）とHull–White用の2相場（a,σ）を別構成にする。予測は原点・Vの2ノード、範囲外はERROR。パラメータ集合はモデル・EUR・指数・同一市場日をキーとし、正規化2値と両入力版を固定する。FINALは清算確認だけに使える市場範囲で、必須構成はOISのみ。 |
+| 両BUILDの清算銘柄辞書 | 上場期間の清算営業日ごとに ICE-I-202606-YYYYMMDD（DAILY）、Hに追加で ICE-I-202606-20260615-FINAL（FINAL）。quote_role=SETTLEMENT、raw_unitとnormalized_unitはpoints、倍率1。取込市場日が対象清算日に一致する原本から採用する。取込は種別・日付・有限値・公式最終値の刻みを検証し、日次価格に約定専用のティック検査を適用しない。清算価格の選択は市場に保存し、OIS・Q・モデルの構築入力には含めない。 |
+| PRICING EUR_STIR_HW／EXECUTION EUR_STIR_EXEC | どちらも同じR3。モデルはEURIBOR_FUTURE_HW1F、時間ACT/365F、指数年数ACT/360、日次決済後。a・σの実数値は各市場から解決する。実行設定は原通貨集計、report_ccys=["EUR"]、報告換算MARKET_SPOT。 |
+
+市場構築では[受入CSV](acceptance.md#euribor先物の登録清算と再実行)のOIS2本・FRA1本を各パー金利に戻す。先物用QAの必須行はOIS満期別2行（残差単位bp、閾値1e−6）、LIVEのみFRA1行（同じ閾値）とa・σ各1行（入力値とパラメータ版の値が正規化後に完全一致、a>0、σ≥0）。QAはOISの1年、2年、FRA、a、σの順にcheck_noを割り当てる。各行の対象構築物・入力版を固定し、FINALは2行、LIVEは5行で封印する。原点の係数1、全ノード正・有限、期間内の補間を構築時に検証する。LIVEで必須入力が欠ければ構築受付422 MISSING_QUOTE・該当構成と不足銘柄を返し、ロックできない。清算価格だけを差し替えた複製市場では全構築物の元生成IDを流用し、新revisionに対してQAを取り直す。3通貨9割引構成を前提とするFX_CSA_SYNのチェック行集合はその市場範囲に適用する。
+
+| 保存先 | 一意性・書込みと参照 |
+|---|---|
+| future_terms・契約仕様 | PK/FK trade_version_id、termsの5欄と任意の約定時刻traded_at（APIでは共通欄）。仕様は(ref_id,contract_spec_id,delivery_month)で参照する。下書きで部分入力可。確定時は親のproduct=STIR_FUTURE・共通必須欄・仕様と日程・整数枚数・価格のティックをAPIと同条件で検査する。旧商品の名目・受払通貨等は親でNULL。EURは仕様から求める。確定に伴うpaymentは0件。確定後の契約・子の付替えをDBで拒否する。 |
+| vm_statement・vm_receipt | statement_idがPK、(trade_id,version_no)と(trade_id,statement_id)が一意。確定済み先物の取引親を初版からロックし、同じ取引の直前版を複合FKで参照する。初版は取引内で1件、各版の後続は高々1件。親に登録時の確定取引版IDを保存し、同じtrade_idとの複合FKで結ぶ。記録時刻は親ロック後のサーバー時計、前版より遡らず同時は版番号で識別する。PK(statement_id,receipt_key)、同じ版・清算日・元キーへの自己複合FKで返金を結ぶ。新しい未封印の親に全行を挿入し、各書込みで親をロックする。日付・通貨・符号・参照・対象日の単調性・訂正理由を検査して封印する。未封印でのコミット、封印後の親の変更・削除と子の追加・更新・削除を拒否。前版照合から監査・操作受付・封印まで1トランザクション。 |
+| 条件の先物入力 | context_memberの(context_id,trade_id,trade_version_id)から、同一取引の決済版と契約仕様に結ぶ。日付別の子は清算日で一意、(market_id,quote_key,decision_id,quote_version_id)で固定市場のmarket_quoteを参照し、仕様・限月・日・種別を照合する。H前は同市場のmarket_componentへ構成キー・IDを含むFKで予測とモデルを結ぶ。H以降は両IDがNULL。通常確認時に営業日から求めた期待日付・種別の集合との完全一致を検査し、その条件・子を一括で固定する。 |
+| 先物評価明細・日次行・決済根拠 | 成功時の親を(job_id,attempt_id,trade_id,trade_version_id,result_ccy)で同試行のEURのunit_resultに結ぶ。日次行の親内PKはclearing_date、各決済根拠は固定statement_id・receipt_keyを参照し日付を照合する。終端時に固定価格列の各日・比較元・発生額、決済日≤評価日の受払集合と符号付き合計、未決済額、親PVの一致を検査する。H前は理論明細とQ・モデル版、H以降はFINAL版が必須。決済額はこの台帳に保持し、pv_cfは0件。再実行も同じ原行・生成試行・決済版を参照する。 |
+
+output_unitは1取引1件、unit_currencyは仕様からEURを1件生成する。先物評価にも[試行の終端検査](#fxフォワードの契約と評価試行の保存)を適用する。親ロック後のDB時計で現行試行とリースを再検査し、部分成功のpublished_attempt_id／全失敗のfailed_attempt_idに結ぶ。失敗単位はEURのPVがNULL・job_unit_errorが1件、先物明細・日次行・CF・報告寄与は0件。報告EURの成功単位は従来の単一通貨と同じ読出しで1寄与。旧単一通貨版やFXには先物明細を要求しない。[APIの結果型](execution_api.md#euribor先物の登録決済評価)
 
 ## 日次PLとリスクの保存・復元
 
