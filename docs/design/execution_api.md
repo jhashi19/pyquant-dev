@@ -236,6 +236,7 @@ components:
               clearing_date: {type: string, format: date}
               coverage_through: {type: [string, "null"], format: date}
               parameter_name: {type: string}
+              execution_setting_id: {type: string, format: uuid}
               index_id: {type: string}
               tenor: {type: string}
             if: {properties: {code: {const: MISSING_FIXING}}}
@@ -245,6 +246,14 @@ components:
         fixing_cutoff: {type: string, format: date-time}
         job_id: {type: [string, "null"], format: uuid}
         status: {enum: [REJECTED, null]}
+        what_if_source:
+          type: object
+          additionalProperties: false
+          required: [context_id, job_id, status]
+          properties:
+            context_id: {type: string, format: uuid}
+            job_id: {type: string, format: uuid}
+            status: {enum: [RECEIVED, VALIDATING, QUEUED, RUNNING, CANCEL_REQUESTED, REJECTED]}
         conflict:
           oneOf:
             - type: object
@@ -260,6 +269,9 @@ components:
                 current_state: {enum: [DRAFT, COMMITTED, SUPERSEDED, DISCARDED]}
                 current_draft_token: {type: [string, "null"]}
             - {type: "null"}
+      if: {properties: {code: {const: WHAT_IF_SOURCE_NOT_ELIGIBLE}}}
+      then: {required: [what_if_source]}
+      else: {properties: {what_if_source: false}}
       oneOf:
         - properties: {job_id: {type: string, format: uuid}, status: {const: REJECTED}}
         - properties: {job_id: {type: "null"}, status: {type: "null"}}
@@ -383,17 +395,37 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | startPv | 既存のPOST /jobs/pvへ子の{context_id}とIdempotency-Keyを送る。新規キーでは子の未使用と直前の起点の適格性を再検査する。コンテキスト指定で確認後に親が初回消費されていれば、そのジョブの現在状態を調べる。元市場の停止と、元の評価版・両ハッシュに一致する生存ワーカーも再検査する。他版と併存しても元版で受付。成功は202、新しいEVALUATIONが1件、受付のsource_job_idはnull。適格性喪失は子を消費して409・REJECTEDのjob_idと原因、試行0件。 |
 | 再送・同条件再実行 | 同じ起動キー・同じ子は200で同一受付ジョブ、拒否済みなら同じ409とID。別の子に同じ起動キーは409 IDEMPOTENCY_CONFLICT、消費済みの子に新キーは409 CONTEXT_CONSUMED、ともに新規ジョブ0件。replayJobは既存経路を使い、元What-ifジョブと同じ子context_id・指定日・元版を使う。元市場停止後も同一条件再実行可。同じ子からさらに日付を進める操作にはconfirmPvWhatIfで別の子を作る。 |
 
-**不足の照会。** 既存previewFixingRequirementsのpurpose=WHAT_IF（source_context_id・valuation_date）は固定集合を読む。purpose=CONTEXTに派生条件を渡した場合も同じ指定日の判定を返す。再派生を含め、最初の通常PVの評価日と比較してFixing期限を決める。WHAT_IFプレビューも日付の後退を422 INVALID_VALUATION_DATEとし、照会では子条件・ジョブを作成しない。後日の確認済み版を引かない。確認200のwhat_if.issuesは判明した取引別の警告で、各行にtrade_id,trade_version_id,codeと不足根拠を付ける。MISSING_FIXINGは既存のfixing_requirement（全uses・due_at）とfixing_set_id、清算価格不足はcontract_spec_id,clearing_date,price_kind、明細不足はstatement_id,coverage_through、範囲外は対象の構成／カレンダーキーと照会日・両端。固定入力から確認できる必須Fixingと清算日の欠落は必ず列挙する。同一対象・業務キーは1行、取引ID・コード・業務キー順。受払額の算出や全件の試算を確認の前提にしない。
+WHAT_IF_SOURCE_NOT_ELIGIBLEの409ではwhat_if_sourceに判定時の起点context_id・job_id・statusを返す。コンテキスト指定時も初回消費ジョブのIDを示す。確認拒否のトップレベルjob_id・statusはnull、起動拒否では新しい子job_id・REJECTED。再送は受付時の親状態を返す。
 
-**結果の照会。** getJobとgetPvResultsは派生条件に同じwhat_ifの来歴を返し、listRunsはkind=EVALUATION、valuation_dateは子の日付で絞る。同日を含め再計算した値をgetPvResultsの従来のitems・product_details・report_resultsへ載せる。原通貨の全成功／一部成功はOFFICIAL、全件計算失敗はUNIT_ERRORS、拒否・取消・基盤失敗はNO_RESULT。派生結果のunit_issues[]には終端時に確定した取引別の失敗根拠を確認時と同じ型で返す（成功取引・NO_RESULTは該当行0件）。部分失敗でも失敗行はpv=null・cashflows=[]、成功分だけを通貨別に集計する。coverageは取引単位でFXも1件。
+固定EXECUTIONのrules.what_if_report_collateral_ccyは、公開時に指定するなら文字列USDのみ。confirmPvWhatIfはt1>dかつreport_ccy指定、かつ固定対象に異通貨が含まれる場合だけUSDを必須とする。各単一通貨商品のcf_ccy（先物は清算通貨）、FXではBASEとQUOTEを調べ、PV額の試算は不要。必須でキーがなければ422 INVALID_SETTINGのissuesにexecution_setting_idとfield="rules.what_if_report_collateral_ccy"を返す。通常・同日、報告未指定、又は全原通貨が報告通貨と同じ条件ではキーを省略できる。P2＋E2のJPY IRSも対象となる。
+
+**不足の照会。** 既存previewFixingRequirementsのpurpose=WHAT_IF（source_context_id・valuation_date）は固定集合を読む。purpose=CONTEXTに派生条件を渡した場合も同じ指定日の判定を返す。再派生を含め、最初の通常PVの評価日と比較してFixing期限を決める。WHAT_IFプレビューも日付の後退を422 INVALID_VALUATION_DATEとし、照会では子条件・ジョブを作成しない。後日の確認済み版を引かない。確認200のwhat_if.issuesは判明した取引別の警告で、各行にtrade_id,trade_version_id,codeと不足根拠を付ける。MISSING_FIXINGは既存のfixing_requirement（全uses・due_at）とfixing_set_id、清算価格不足はcontract_spec_id,clearing_date,price_kind、明細不足はstatement_id,coverage_through、範囲外は対象の構成／カレンダーキーと照会日・両端。固定入力から確認できる必須Fixingと清算日の欠落、判定可能な決済明細の確認期間不足をすべて列挙する。同一対象・業務キーは1行、取引ID・コード・業務キー順。受払額の算出や全件の試算を確認の前提にしない。
+
+**結果の照会。** getJobとgetPvResultsは派生条件に同じwhat_ifの来歴を返し、listRunsはkind=EVALUATION、valuation_dateは子の日付で絞る。同日を含め再計算した値をgetPvResultsの従来のitems・product_details・report_resultsへ載せる。原通貨の全成功／一部成功はOFFICIAL、全件計算失敗はUNIT_ERRORS、拒否・取消・基盤失敗はNO_RESULT。派生結果のunit_issues[]には終端時に確定した取引別の失敗根拠を確認時と同じ型で返す（成功取引・NO_RESULTは該当行0件）。部分失敗でも失敗行はpv=null・cashflows=[]、成功分だけを通貨別に集計する。coverageは取引単位でFXも1件。複数原因を持つ失敗取引は判明した独立の原因をすべてunit_issuesに載せる。取引内ではcodeのASCII昇順、同コードは型ごとの業務キー順（指数・テナー・観測日、又は仕様ID・清算日・種別など）に並べる。先頭をitems各通貨行のdiagnostic_codeとする。
 
 派生PVのcashflowsにはcarry_discountを追加し、前進時に割引を行った行だけに {artifact_id,valuation_date,payment_date,df_at_valuation,df_at_payment} を返す。割引係数は後者を前者で割った値。その他の行はこの項目を省略する。通常PVはwhat_if・unit_issuesを省略し、旧結果も従来の形式で取得できる。
 
-前進時の非ゼロ異通貨寄与はmethod=CARRY_FORWARD。rateは元市場で導いた報告通貨額／原通貨1単位、spot_dateは新しい共通受渡日、market_idは元市場、collateral_ccy=USD。spot_componentsに経路順で各原スポット・向き・観測版と原行・元受渡日、その日と新受渡日で使ったUSD担保両曲線のID・係数・換算値を返す。各辺のspot_dateは原観測の受渡日、common_dateはv1。hub_discountsは元曲線の絶対日付の係数。
+単一通貨商品もFX各脚も、非ゼロ異通貨寄与は通常・同日にMARKET_SPOT、前進時にCARRY_FORWARDを使う。rateは元市場で導いた報告通貨額／原通貨1単位、spot_dateは新しい共通受渡日、market_idは元市場、collateral_ccy=USD。spot_componentsに経路順で各原スポット・向き・観測版と原行・元受渡日、その日と新受渡日で使ったUSD担保両曲線のID・係数・換算値を返す。各辺のspot_dateは原観測の受渡日、common_dateはv1。hub_discountsは元曲線の絶対日付の係数。
 
 取引価格のspot_componentsは各辺を元ペアのv0へ揃えた根拠（common_date=v0）で、product_detailsのspotは取引担保でv1へ送った値、spot_date=v1、discountsはt1を原点とするv1・Tの係数。前進時のOUTSTANDINGでは元ペアの受渡日と取引担保の係数をcarry_origin={spot_date:v0,spot:S,discounts:{base,quote}}にも返し、各通貨ではdf_at_origin_spot、df_at_valuation、df_at_spot、df_at_deliveryを元曲線上で示す。SETTLEDではこの根拠を省略する。
 
 ZERO／IDENTITYの順序と省略項目は既存の[原通貨と報告寄与の契約](#現物受渡fxの登録と評価)に従う。同日再現は元評価日の報告方式。レートを得る前の失敗ではmarket_idを保持し、rate・spot_dateはnull、spot_components=[]、算出済みの照会日は診断側に残す。有限レートを得た後の積の失敗ではレートと辺を保持する。換算だけの失敗は該当寄与とその取引の報告額がnull、diagnostic_codeと不足した構成／日付を示し、conversion_failedを取引につき1増やす。計算できた寄与と原通貨額・原通貨の成功件数を保持する。指定なし又は換算成功0件のreport_totalはnull。先物の価格と決済は[EURIBOR先物の応答型](#euribor先物の登録決済評価)を使う。
+
+各contributions要素はcollateral_ccyとdiagnostic_detailをキーとして返す。collateral_ccyはCARRY_FORWARDならレート算出前の失敗を含めUSD、ZERO／IDENTITY／MARKET_SPOTはnull。diagnostic_detailは成功ならnull。新しい失敗寄与には {stage,component_key,calendar_key,query_date,valid_from,valid_to} を返す。stageはCALENDAR／CURVE／SPOT／MULTIPLY、日付はISO日付、決まらない値はnull。CURVE_OUT_OF_RANGEは該当component_key・照会日・両端、CALENDAR_OUT_OF_RANGEはcalendar_key・最初の範囲外探索日・両端を必須とする。複数の曲線／カレンダーが失敗するときは経路順、同一辺はBASE→QUOTEの最初を返す。旧版の失敗で詳細の保存がなければnull。報告だけの失敗はcontributionsとreport_resultsの診断で参照する。
+
+#### JPY_CARRYの市場・構築・QA応答
+
+getMarket（市場更新応答を含む）、getBuild、runMarketQaのoneOfに `market_format="JPY_CARRY"` を加える。getBuild.inputsは受付時の全採用入力、artifactsは当該試行で実際に生成したもの。BUILTのinputs・dependencies・生成ID・有効区間は[市場詳細の構築物型](#市場構築取込の応答型)と同じで、各入力のdecision_id・quote_version_id・import_id・row_no・raw_lineを返す。全状態でcomponent_key・state・artifact_id・role・construction_methodを返し、次の3種類を区別する。
+
+| component_key | role・construction_methodと種別項目 | BUILTのnodes・inputs・dependenciesと日付照会 |
+|---|---|---|
+| JPY_DISCOUNT | DISCOUNT・OIS、cf_ccyとcollateral_ccyはJPY | 日付昇順の{node_date,df}が3件、OIS入力2件、親0件。discount_at_date={date,df} |
+| ISSUER_Z | CREDIT・ISSUER_Z、同じ通貨と担保、issuer_key | nodes=[]、Z入力1件、DISCOUNT親1件。annual_spreadは正規化した年率の十進文字列。discount_at_dateには照会日の親係数にZを適用した値 |
+| SYN_ON_FORECAST | FORECAST・SIMPLE_DEPOSIT、index_id=SYN-ON、tenor=ON | {node_date,df}が2件、預金入力1件、親0件。forecast_at_date={date,df} |
+
+日付照会項目はgetMarketのcurve_date指定時だけ返す。MISSINGはartifact_idと指定日の照会値がnullで、BUILT固有項目を省略する。いずれかの採用曲線で指定日が範囲外なら422 CURVE_OUT_OF_RANGEに該当構成・日付と有効両端を返す。startBuildは対象の必須入力欠落を422 MISSING_QUOTE（不足銘柄ごとのissuesにcomponent_key,quote_key）、Zの親が未採用・未選択なら422 MISSING_CURVEとする。部分構築では対象の親を先に生成し、全必須構成の採用後にQA_PENDINGに進む。
+
+runMarketQa.checksとgetMarket.qa_runs[].checksは[REPRICEの応答型](#qa実行と履歴のチェック行)。check_no順に比較日、component_key、quote_key、collateral_ccy=JPY、代表artifact_idとartifact_ids、照合した原行1件、入力・モデル値・残差（bp）、許容差と合否を返す。Z行の代表は信用構築物、artifact_idsには親も含める。必須3行／4行と入力版・比較日の対応は[JPY_CARRYの封印規約](data_model.md#円のcarry市場の構築とqa)に従う。
 
 ## Fixing管理と商品別取引のAPI
 
@@ -772,7 +804,7 @@ B3のFX範囲は `FX_CSA_SYN`。既存の市場API・X-Operation-Id・expected_r
 
 #### 市場・構築・取込の応答型
 
-OpenAPIは市場詳細（更新操作が返す詳細を含む）、構築詳細、QA実行結果の各トップレベルに必須の `market_format` を追加し、`LEGACY`（B1/B2）と `MULTI_CSA`（B3のFX範囲）を判別する。先物用には[EUR_STIRの分岐](#euribor先物の登録決済評価)を追加する。生成型でもこの値で絞り込めるよう各応答をoneOfとする。LEGACYのcomponents・artifacts・checksは従来の項目とnull規約を使う。例えば旧BUILTはparent_artifact_idとannual_spreadを必ず返し、旧MISSINGはcomponent_key・state・artifact_idだけを返す。正しい日付を付けた旧市場のgetMarketは従来どおり200で、curve_dateを無視する。
+OpenAPIは市場詳細（更新操作が返す詳細を含む）、構築詳細、QA実行結果の各トップレベルに必須の `market_format` を追加し、`LEGACY`（B1/B2）と `MULTI_CSA`（B3のFX範囲）を判別する。先物用に[EUR_STIR](#euribor先物の登録決済評価)、円のCarry基準市場用に[JPY_CARRY](#jpy_carryの市場構築qa応答)を追加する。生成型でもこの値で絞り込めるよう各応答をoneOfとする。LEGACYのcomponents・artifacts・checksは従来の項目とnull規約を使う。例えば旧BUILTはparent_artifact_idとannual_spreadを必ず返し、旧MISSINGはcomponent_key・state・artifact_idだけを返す。正しい日付を付けた旧市場のgetMarketは従来どおり200で、curve_dateを無視する。
 
 MULTI_CSAの `components[]` はstateでMISSING／BUILT、BUILT内はconstruction_methodで次の3型を判別する。すべてのセルで `component_key,state,artifact_id,role=DISCOUNT,cf_ccy,collateral_ccy,construction_method` が必須。MISSINGはartifact_id=null、通貨・方式は公開BUILDから引く。下表の「追加項目」は該当型だけに含め、他の型ではキーを省く。B3では単一入力・単一親の旧列とannual_spreadを返さない。
 
@@ -854,7 +886,7 @@ product_details[]は成功FXごとに1件。pairは契約順の文字列（例 U
 | OUTSTANDING | spot・spot_date・spot_cash・forward・theoretical_pv（QUOTE建て）・theoretical_pv_base（BASE建て）。discount_artifact_ids={base,quote}の値は各脚で用いた取引担保割引曲線の構築物UUID、discounts={base,quote}の各要素はdf_at_spot・df_at_delivery。spot_quote_idsは原スポットの版ID列、spot_componentsは[入力来歴の辺](#マルチcsaと先物のapi)で、両配列は取引経路順。各辺のobserved_spotは原表記の正規化十進文字列。spot_cashとaligned_forward、両日の係数は有限のJSON数値。 |
 | SETTLED | theoretical_pv=theoretical_pv_base=0。spot・spot_date・spot_cash・forward・discount_artifact_ids・discountsは明示null、spot_quote_idsとspot_componentsは空配列。取引版・約定値・Tは保持。 |
 
-報告通貨を指定した原通貨成功取引につき、report_resultsは1行（trade_id,trade_version_id,report_ccy,value,diagnostic_code,contributions）。FXのcontributionsはBASE、QUOTE順の2件。各寄与はsource_ccy, source_pv, method, market_id, rate, spot_date, spot_components, value, diagnostic_codeを必ず持つ。market_idは寄与に置き、次の規則で返す。
+報告通貨を指定した原通貨成功取引につき、report_resultsは1行（trade_id,trade_version_id,report_ccy,value,diagnostic_code,contributions）。FXのcontributionsはBASE、QUOTE順の2件。各寄与はsource_ccy, source_pv, method, market_id, rate, spot_date, spot_components, value, diagnostic_codeを必ず持つ。実装単位5以降の応答ではcollateral_ccyとdiagnostic_detailも返す。market_idは寄与に置き、次の規則で返す。
 
 | 寄与 | method・市場の根拠 | value・診断 |
 |---|---|---|
@@ -913,7 +945,7 @@ runMarketQaとgetMarketのQA行は共通型を使う。OISとFRAはREPRICE（各
 
 | 評価日 | theory | final_quote_version_id／theory_reason |
 |---|---|---|
-| t < H | [既定の6項目](#マルチcsaと先物のapi)とa,sigma,h,u,v,delta,q_u,q_vを持つオブジェクト。index_curve_idとmodel_parameter_idは使用した構築物のUUID。評価値は有限JSON数値。forward_rateとadjusted_rateは年率小数（基準例0.04、0.0405）、convexity_bpはbp（5）、price_pointsは価格ポイント（95.95） | ともにnull |
+| t < H | [既定の6項目](#マルチcsaと先物のapi)とa,sigma,h,u,v,delta,q_u,q_vを持つオブジェクト。index_curve_idとmodel_parameter_idは使用した構築物のUUID。評価値は有限JSON数値。forward_rateとadjusted_rateは年率小数（基準例0.04、0.0405）、convexity_bpはbp（5）、price_pointsは価格ポイント（95.95）。q_u,q_vは評価日を原点とするQ(U),Q(V)。前進はQ₀(U)/Q₀(t1),Q₀(V)/Q₀(t1)、通常・同日は元評価の係数 | ともにnull |
 | t ≥ H | null | 採用FINALのクォート版UUID／固定リテラルFINAL_SETTLEMENT |
 
 ## 日次PLとリスクのAPI

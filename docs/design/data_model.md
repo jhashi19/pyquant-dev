@@ -415,7 +415,7 @@ quote_versionにはnormalized_unitとquote_roleを必須で保存し、normalize
 
 | 保存先 | キーと照合 |
 |---|---|
-| artifact、artifact_node | artifactは既存PKと生成buildへのFKを保ち、新形式で構成キー・構築方式・区間を保存する。単一quote_version_id・parent_artifact_id・terminal_df・annual_spreadは新形式でNULL、旧形式には従来の商品別制約を課す。直接曲線のノードは（artifact_id,node_date）をPK、dfを有限・正・非NULLとする。全ピラーの集合、原点1、終端と設定の一致を採用時に検査。USDハブには原表記のペア、スポット日、生成入力から得た正かつ有限の当日価値S₀も固定する。導出には式版と親を保存し、独自ピラー0件。旧単一ノードの構築物は既存列でも読める。 |
+| artifact、artifact_node | artifactは既存PKと生成buildへのFKを保ち、新形式で構成キー・構築方式・区間を保存する。単一quote_version_id・parent_artifact_id・terminal_df・annual_spreadはMULTI_CSAでNULL、旧形式には従来の商品別制約を課す。直接曲線のノードは（artifact_id,node_date）をPK、dfを有限・正・非NULLとする。全ピラーの集合、原点1、終端と設定の一致を採用時に検査。USDハブには原表記のペア、スポット日、生成入力から得た正かつ有限の当日価値S₀も固定する。導出には式版と親を保存し、独自ピラー0件。旧単一ノードの構築物は既存列でも読める。 |
 | artifact_input、artifact_dependency | 直接入力のPKは（artifact_id,quote_key）。生成試行IDを持ち、（artifact_id,build_attempt_id）をartifactに、（build_attempt_id,quote_key）をbuild_inputに複合FKで結ぶ。双方に保存するquote_version_idも複合FKで一致させる（参照先に対応するUNIQUEを追加）。decision_idはそのbuild_inputから一意に引く。OISは2組、ハブは4組、導出は0組。依存は（child_artifact_id,role）をPKにし、parent_artifact_idをartifactに結ぶ。ハブは2役割、導出は3役割。キー集合・役割・親IDは設定と当該市場の採用先に完全一致させる。別市場で生成された親も、同じ原点・参照版・構築設定で当該市場が採用したIDを使う。 |
 | market_component、build | 構築受付で市場・revision・選択キー・実行物と構築用集合、build_inputの採用集合、流用する親のIDを固定する。同一バッチ内の新しい親は生成後のIDに子を結ぶ。既存のリースと親ロック下で現行試行・市場状態・revisionを再照合し、全対象のノード・入力・親・採用を終端更新と一括保存する。1本でも失敗、又は失効した試行ならその試行からの採用は0件。前に成功した部分構築はその試行IDのまま残る。 |
 | qa_run、qa_checkとその根拠 | QA単位に市場・revision・全構成の（キー,artifact_id）を固定する。各checkの既存PK（qa_id,check_no）に検査種別、対象キー／ペア、比較日・担保・診断コードを持たせる。複数の構築物・入力はcheckの子として役割付きのFKで保存し、当該QAの市場・revisionの採用集合から確定したdecision_idとquote_version_idの組を固定し、観測時刻・原行を引く。クロスの時点検査で使った銘柄と欠落キー、各辺の原スポット日・共通日・換算値を保存する。既存の単一artifact_idはAPIのkind別規則で定まる代表IDと一致させる。数値比較は入力値・計算値・符号付き残差が有限・非NULL。時刻不一致又は必須相場不足は3値NULL、対応する診断・passed=false・severity=REQUIRED。旧QAは各数値が必須の分岐に置く。 |
@@ -458,10 +458,10 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 
 **DBによる試行の書込みと公開。**
 
-1. 固定context_memberの取引版にFX_FORWARD又はSTIR_FUTUREを含む評価ジョブ、又はPV_WHAT_IFの評価ジョブでは、unit_result・pv_cfと、FX価格・辺・報告・寄与、先物評価明細・日次行・決済根拠の各試行行にBEFORE INSERTトリガを置く。親runをSELECT FOR UPDATEしてから、RUNNING、published_attempt_id IS NULL、current_attempt_id=行のattempt_id（非NULL）、lease_until IS NOT NULLかつlease_until ≥ clock_timestamp()を検査する。対象外の取引・版・通貨は拒否する。これらの行のUPDATE／DELETEをDBで拒否する。旧商品だけの通常PVは既存の保存経路に従う。
-2. 計算結果又は単位診断を確定する終端（COMPLETED、COMPLETED_WITH_ERRORS、FAILEDかつALL_UNITS_FAILED）へのrunのBEFORE UPDATEでは、ロック取得後のOLDから同じ状態・現行試行・期限条件を再検査する。完了2状態はNEW.published_attempt_id、FX又は先物を含むジョブ及びPV_WHAT_IFの全失敗はワーカーが終端UPDATEで明示したNEW.failed_attempt_idが、非NULLのOLD.current_attempt_idと一致することを要求する。これで新旧両試行の件数が同じ全失敗でも、旧試行からの更新を拒否できる。全失敗時はNEW.published_attempt_id IS NULL。旧単一通貨商品の通常PVを扱う旧実行物が全失敗時にfailed_attempt_idを指定しない場合だけ、DBが親ロック下のOLD.current_attempt_idで補う。回収による再待機・基盤障害・取消には既存の状態遷移を適用する。
+1. 固定context_memberの取引版にFX_FORWARD又はSTIR_FUTUREを含む評価ジョブ、PV_WHAT_IF、又は報告通貨指定かつ報告通貨と異なる原通貨を1つ以上含む通常PVを対象とする（後者はunit_currencyで判定する）。対象ジョブでは、unit_result・pv_cf、pv_observation・pv_fra_observation・pv_floating_bond_observationと、FX価格・辺・報告・寄与、先物評価明細・日次行・決済根拠の各試行行にBEFORE INSERTトリガを置く。親runをSELECT FOR UPDATEしてから、RUNNING、published_attempt_id IS NULL、current_attempt_id=行のattempt_id（非NULL）、lease_until IS NOT NULLかつlease_until ≥ clock_timestamp()を検査する。対象外の取引・版・通貨は拒否する。これらの行のUPDATE／DELETEをDBで拒否する。これ以外の通常PVは既存経路を使用する。
+2. 計算結果又は単位診断を確定する終端（COMPLETED、COMPLETED_WITH_ERRORS、FAILEDかつALL_UNITS_FAILED）へのrunのBEFORE UPDATEでは、ロック取得後のOLDから同じ状態・現行試行・期限条件を再検査する。完了2状態はNEW.published_attempt_id、上記1の対象ジョブの全失敗はワーカーが終端UPDATEで明示したNEW.failed_attempt_idが、非NULLのOLD.current_attempt_idと一致することを要求する。これで新旧両試行の件数が同じ全失敗でも、旧試行からの更新を拒否できる。全失敗時はNEW.published_attempt_id IS NULL。上記1の対象外の旧単一通貨通常PVで旧実行物が全失敗時にfailed_attempt_idを指定しない場合だけ、DBが親ロック下のOLD.current_attempt_idで補う。回収による再待機・基盤障害・取消には既存の状態遷移を適用する。
 3. その試行の実際の（取引,条件版,原通貨）とコンテキストから求めた集合を双方向に比較する。同じFX取引に成功・失敗を混在させない。残存成功は有限PV 2行・契約に一致するCF各1行・価格明細1件・経路全辺。決済済み成功はゼロ2行・CFと辺0・SETTLED明細1件。価格明細・報告寄与の親PVは全て同じ試行の成功行（pv IS NOT NULL）でなければ公開を拒否する。失敗取引は同じ診断で両通貨額NULL、CF・価格・報告行は各0。
-4. context.report_ccy IS NULLなら当該試行のreport_resultと子は0件。指定時は原通貨成功のFX単位と報告親を一対一で突合し、指定通貨・元版・順序付き2寄与とAPIの状態別の根拠を検査する。換算失敗も報告親1件。取引ごとに数えた対象数=S+F>0、成功数S・失敗数FとNEWの3件数が完全一致し、F=0ならCOMPLETED、S>0かつF>0ならCOMPLETED_WITH_ERRORS、S=0ならALL_UNITS_FAILEDを要求する。
+4. context.report_ccy IS NULLなら当該試行のreport_resultと子は0件。指定時は成功したFX取引に物理親1件・BASE→QUOTEの2寄与、単一通貨の非ゼロ異通貨取引に物理親1件・1寄与を要求する。通常PV・同日・前進に共通で、換算だけが失敗した取引もこの件数に含める。単一通貨でZERO／IDENTITYのときは物理親・寄与0件とし、公開済みunit_resultから1寄与を返す。原通貨失敗は報告行0件。試行・指定通貨・取引版・原通貨・方式と根拠の完全一致を照合する。取引ごとに数えた対象数=S+F>0、成功数S・失敗数FとNEWの3件数が完全一致し、F=0ならCOMPLETED、S>0かつF>0ならCOMPLETED_WITH_ERRORS、S=0ならALL_UNITS_FAILEDを要求する。
 5. 終端トリガが同じトランザクションで失敗単位ごとのjob_unit_errorを確定し、attempt_idは部分失敗のpublished_attempt_id又は全失敗のfailed_attempt_idと一致させる。旧版ワーカーのrun終端更新でも同じ転記を行う。確定診断と固定された対象・通貨の表への直接書込みをアプリに許さず、移行後の生成は該当DBトリガに限る。終端済みrunの公開・確定診断の参照先を後から変更できない。検査不合格は終端更新・診断転記を一括で取り消す。
 
 復元試験では、旧単一通貨ジョブと新しいFXジョブを同じ復元先で照会する。2通貨の契約受払から価格用曲線、相場の原行、生成試行へ逆引きし、複製した市場で流用中の曲線も元の生成IDを返す。元条件再実行は同じ契約版・市場・Fixing集合・R3・設定・評価版を使用する。[APIと状態別明細](execution_api.md#現物受渡fxの登録と評価)
@@ -514,9 +514,62 @@ output_unitは1取引1件、unit_currencyは仕様からEURを1件生成する�
 
 **起動・試行。** evaluation.source_job_idはreplayの起点用とし、What-ifの初回はNULL、operation=PV。派生元ジョブはpv_what_ifに保存するので既存のsubmit_onceと操作別依頼キーの一意制約がそのまま効く。起動は依頼キーを先に照合し、未処理なら直前→子のコンテキスト、元市場、生存ワーカーの順にロック・再検証する。消費済みの子を別キーで再消費できない。起点ジョブの終端状態は不変で、未消費だった直前の条件の新規起動はその行ロックで直列化する。拒否時はREJECTEDと原因・子の消費を一括保存する。
 
-元評価版の実行物がCarry評価を実装していることは、wheelに同梱した機能宣言PV_CARRYで照合する。登録時にハッシュ検証済みwheelの宣言だけをlogic_capability(logic_id,capability)に固定する（複合PK、logic_versionへのFK）。宣言のない旧wheelの登録・復元は0行、同じwheelと依存ロックの再登録は同じ集合になる。実装前の実行物にCarryを後付けしない。確認・起動時は元版に一致する生存ワーカーを選べばよく、通常PVの「生存版は1種類」の検査は派生に適用しない。取得後は固定したL1のワーカーが通常PV／派生PVの目的を判別する。PV_WHAT_IFには単一通貨だけのジョブも含めて[試行書込み・全失敗終端の検査](#fxフォワードの契約と評価試行の保存)を適用する。前進時の非ゼロ異通貨換算を必要とする単一通貨商品にも、成功した取引に報告親1件・原通貨ごとに1寄与を要求する。ZERO／IDENTITYだけの単一通貨は元の公開結果から1寄与を再現できる。元係数・換算・診断の子も現行試行・有効リースを親runのロック後に検査して追記する。失効試行の子、異なる固定市場の構築物、失敗PVへの成功明細は公開できない。
+元のeval_logic_idとPV_CARRYの照合には後述の封印済み宣言を使う。確認・起動時は元版に一致する生存ワーカーを選べばよく、通常PVの「生存版は1種類」の検査は派生に適用しない。取得後は固定したL1のワーカーが通常PV／派生PVの目的を判別する。PV_WHAT_IFには単一通貨だけのジョブも含めて[試行書込み・全失敗終端の検査](#fxフォワードの契約と評価試行の保存)を適用する。単一通貨の報告結果にも上記の通常・同日・前進の物理行規約を適用する。元係数・換算・診断の子も現行試行・有効リースを親runのロック後に検査して追記する。失効試行の子、異なる固定市場の構築物、失敗PVへの成功明細は公開できない。
 
 復元時は元と直前の条件、評価・構築・Fixing・決済版、当時の実行物と両ハッシュを照合する。派生のreplayは同じ子と新job_idを持ち、元条件の市場が停止済みでも元条件の数値を再現する。[条件と復元の受入手順](acceptance.md#評価日what-ifの実装と再現)
+
+### 円のCarry市場の構築とQA
+
+JPY_CARRYの参照版に両scope・発行体SYN-ISSUER・SYN-JPY・SYN-ONを登録する。次はJPY_CARRY_BONDのBUILD.rules。市場作成時に公開BUILDから `market_format=JPY_CARRY` を固定し、構築試行とQAは同じ市場形式を継承する。
+
+```json
+{
+  "format_version": 4, "market_format": "JPY_CARRY", "scope": "JPY_CARRY_BOND",
+  "cf_ccy": "JPY", "collateral_ccy": "JPY", "calendar": "SYN-JPY",
+  "business_day_rule": "MODIFIED_FOLLOWING", "day_count": "ACT/365F",
+  "interpolation": "LOG_LINEAR_DF", "extrapolation": "ERROR", "qa_tolerance_bp": 0.000001,
+  "units": {"JPY-CARRY-OIS-1Y":"%", "JPY-CARRY-OIS-2Y":"%", "JPY-CARRY-Z":"bp"},
+  "components": {
+    "JPY_DISCOUNT": {"type":"OIS", "index_id":"SYN-ON", "start":"MARKET_DATE", "payment_frequency":"TERM",
+      "quotes":{"JPY-CARRY-OIS-1Y":{"tenor":"1Y"}, "JPY-CARRY-OIS-2Y":{"tenor":"2Y"}}},
+    "ISSUER_Z": {"type":"ISSUER_Z", "issuer_key":"SYN-ISSUER", "parent_component":"JPY_DISCOUNT", "quotes":{"JPY-CARRY-Z":{}}}
+  }
+}
+```
+
+JPY_CARRY_ONはscopeを同名へ替え、unitsに `"JPY-CARRY-ON-1D":"%"`、componentsに次の1要素を追加する。
+
+```json
+{"SYN_ON_FORECAST":{"type":"SIMPLE_DEPOSIT","index_id":"SYN-ON","tenor":"ON","start":"MARKET_DATE","quotes":{"JPY-CARRY-ON-1D":{"business_days":1}}}}
+```
+
+publishSettingはscopeごとの構成・親・銘柄・単位と参照版の指数・カレンダー・発行体を照合する。2つのOISは営業日の市場日から開始し、各年応当日（月末を超える場合は月末）をModified Followingで調整した日に両脚を一括払いする。終端の重複又は非正の期間は構築不能。預金の満期は翌営業日。取込は両BUILDとも金利・Zを年率小数に正規化し、quote_role=CALIBRATIONとする。各市場には同じBUILD版で取り込んだ適格な採用判断を銘柄ごとに1件固定する。
+
+| 構成 | artifactの入力・依存・ノード |
+|---|---|
+| JPY_DISCOUNT | artifact_inputに1Y・2Yの2件、親0件。artifact_nodeに市場日（1）と各調整満期の正・有限のDFを計3件。受入例の固定脚年数は調整済み日間の実日数/365。未公表の翌日物は同じ割引曲線の営業日間DF比で予測する。 |
+| ISSUER_Z | Z入力1件、artifact_dependencyにrole=DISCOUNTの親1件、独自ノード0件。annual_spreadだけに採用Zの正規化十進値を固定する。領域は親と同じ。任意の有効日xで親の補間済みDFに exp(−Z×ACT/365F(t0,x)) を掛ける。 |
+| SYN_ON_FORECAST | ON範囲だけ。預金入力1件、親0件、市場日（1）と満期の正・有限なQを計2件。満期のQは1/(1+r×実日数/365)。 |
+
+JPY_CARRYのartifactは単一quote_version_id・parent_artifact_id・terminal_dfをNULLとし、annual_spreadはISSUER_Zだけ必須、他はNULL。artifactのmarket_formatは生成試行の市場形式に複合FKで結び、この形式別CHECKで旧形式の列制約と区別する。直接入力はartifact_inputから生成時のbuild_inputの判断・版へ、親は同じ市場で採用する封印済みartifactへ結ぶ。JPY_CARRYの場合だけqa_idを取る生成列carry_qa_idを設け、(market_id,revision,carry_qa_id)からqa_runの同じ市場・revision・qa_idへの複合FKを張る。生成・流用・ノードと入力の完全一致・有効リースの検査、QAの封印と現行qa_idの複合FK・ロック遷移には[構築・QAの封印規約](#マルチcsaの構築物とqaの保存)を適用し、対象集合だけを次の通りとする。
+
+QAの業務キーは(kind=REPRICE,component_key,quote_key,comparison_date)。check_no順にOIS 1Y、OIS 2Y、Z、ON範囲なら預金を加える。比較日は各満期、Zは親の2Y終端。モデル値はOISの翌日物複利の累積利息を固定脚年数で割ったパー金利、Zは −log(信用DF/親DF)/年数、預金は (1/Q−1)/年数。比較値・モデル値とも年率小数を10,000倍してbpに揃え、丸め前の絶対残差≤1e−6 bpを合格とする。全行REQUIRED。DBは封印時とロック時に現revisionの採用集合、行キー3件／4件、各行の照合銘柄1件と使用構築物、合否を検査する。2Y入力の差替えはJPY_DISCOUNTとISSUER_Z、ZだけならISSUER_Z、預金だけなら予測だけを無効にし、いずれも再QAを要する。
+
+### 派生評価の実行物・結果明細
+
+**元評価版の機能宣言。** logic_capabilityのPKは(logic_id,capability)、logic_idはlogic_versionへのFK。登録処理は検証済みwheelの宣言集合を同じ実行物・依存ロックのハッシュ対に結ぶ。logic_version初回INSERTと同じトランザクションでlogic_capabilityを挿入し、logic_idごとの封印行（PK/FKはlogic_id）を確定する。宣言なしは空集合として封印する。既存版は移行時に空集合で封印し、旧登録コードの新規INSERTでは遅延トリガがコミット時に空集合を封印する。新形式では登録時にwheelの機能名一覧を封印行にも保存し、同じ遅延検査でこの一覧と能力行集合の完全一致を要求する。既存版の封印行は空の一覧を持つ。登録と能力のINSERTは同じハッシュ対のlogic_versionをロックし、封印後の追記、能力・封印行の更新・削除を拒否する。既存版への再登録は検証済みハッシュと集合が同じ場合だけ同じIDを返す。旧register_logicの同値UPDATEを許し、識別列・ハッシュの変更は拒否する。アプリロールには能力・封印表への直接書込みを許可しない。
+
+pv_what_ifのeval_logic_idは子contextのUNIQUE(context_id,eval_logic_id)への複合FKで固定し、capabilityはNOT NULLでPV_CARRYに制限する。(eval_logic_id,capability)をlogic_capabilityのPKへ複合FKで結び、封印済みの集合に宣言のある実行物だけで派生できる。ダンプには空の封印も含め、復元時は集合・wheel・依存ロックのハッシュを照合する。
+
+**起点の状態。** WHAT_IF_SOURCE_NOT_ELIGIBLEで子を受付拒否するときは、子のjob_idをPK/FKに、判定に使ったsource_job_id・source_context_id（evaluationへの複合FK）とsource_statusを保存する。コンテキスト起点なら初回消費ジョブを参照する。この不変行を子のREJECTEDと同時に確定し、同一キーの再送には保存した状態を返す。
+
+**原通貨の原因。** 現行試行内のunit_issuesは同じ取引版に結び、(job_id,attempt_id,trade_id,code,業務キー)で一意にする。業務キーはコードごとに定めた非NULLのキー列（取引全体の原因は空タプル）で比較する。取引ごとの代表は[結果APIの順序](execution_api.md#評価日what-ifの確認と再実行)の先頭。終端時に同取引の全失敗通貨行とjob_unit_errorのdiagnostic_codeがそのコードに一致すること、部分成功・全失敗では確定元試行から全原因をたどれることを検査する。先物の理論値を保存する場合、q_u,q_vは評価日原点のQ係数で、元予測構築物・日付U,V,t1から検算する。
+
+**FXの元係数。** fx_carry_originのPK兼FKはfx_valuation_detailの(job_id,attempt_id,trade_id)。元ペア共通受渡日v0、辺の積S（正・有限）を保存する。子のPKは親キー＋leg（BASE／QUOTE）。各脚に取引担保のdiscount_artifact_idと元曲線上のdf_at_origin_spot・df_at_valuation・df_at_spot・df_at_delivery（すべて正・有限）を保存する。照会日は順にv0・子評価日t1・明細のspot_date=v1・契約受渡日T。両脚のID・通貨は価格明細と同じで、固定市場の採用構成への複合FKを使う。
+
+終端検査は前進時(t1>d)かつOUTSTANDINGで親1行・脚2行を要求する。原相場の辺のcommon_dateはv0、向きを適用したaligned_forwardの積はS。取引担保で `F(x)=S×[D_A(x)/D_A(v0)]/[D_B(x)/D_B(v0)]` を評価し、spot=F(v1)、spot_cash=F(t1)、forward=F(T)、各脚の派生係数=D(x)/D(t1)を明細・CFと照合する。元係数は保存した元構築物から同じ補間で再取得する。通常・同日の残存時は各辺のcommon_date=spot_dateを要求する。向きを適用したaligned_forwardの積は明細のspot、各辺の当日価値の積は明細のspot_cashに照合する。通常・同日・SETTLED・失敗ではcarry_origin親子は0件。元係数の親子にも現行試行のリースと変更禁止を適用する。
+
+**報告換算。** pv_what_if封印時、t1>d、report_ccy非NULL、異なる原通貨を含む場合だけ、固定EXECUTION版のrules.what_if_report_collateral_ccyがUSDであることをDBでも検査する。元の通常PVはこのキーを必要としない。方法・報告件数・物理行の有無は[試行の終端検査](#fxフォワードの契約と評価試行の保存)に従う。非ゼロ異通貨の通常／同日はMARKET_SPOT、前進はCARRY_FORWARDで、取得失敗でも選択した方法を保存する。各寄与にnullableなcollateral_ccyとdiagnostic_detailを追加する。前者はCARRY_FORWARDの成功・失敗でUSD、それ以外はNULL。後者は[換算診断のAPI型](execution_api.md#評価日what-ifの確認と再実行)と同じキーのJSONB。寄与の親キー・固定市場に結び、コード、失敗工程、照会日と判明した区間の整合をCHECK／終端トリガで検査する。換算成功時はNULL、親の合計だけの失敗はreport_result.diagnostic_codeに記録する。旧版の診断詳細はNULLのまま読み出す。
 
 ## 日次PLとリスクの保存・復元
 
