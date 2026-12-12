@@ -290,7 +290,7 @@ components:
 | 同キーで異なる正規化要求／新しいキーで使用済みC1を新規起動 | 409 `IDEMPOTENCY_CONFLICT`／`CONTEXT_CONSUMED`。新規実行IDなし、`job_id=null,status=null` | 先行依頼の履歴を確認。別計算なら再確認 |
 | 接続断・タイムアウト・5xxで受付の確定有無が不明 | コミット済みなら同じ要求への再送で既存ジョブを返す。ロールバック済みならキーとC1を消費しておらず、再送を初回として扱う | 同じ依頼キー・同じ本文で再送し、返ったIDを開く |
 
-キーの一意性は（新規PV／再実行の操作種別, キー）。要求の比較にはパスの元ジョブIDを含む全入力を使う。親ロックとDB一意制約の下で、キー登録・コンテキスト消費・ジョブ・受付結果を一括確定する。同時挿入の競合は確定したレコードから再判定する。[起動と再送の判定](overview.md#起動と再送の判定)
+キーの一意性は（計測ごとの新規起動又は再実行の操作種別, キー）。要求の比較にはパスの元ジョブIDを含む全入力を使う。親ロックとDB一意制約の下で、キー登録・コンテキスト消費・ジョブ・受付結果を一括確定する。同時挿入の競合は確定したレコードから再判定する。[起動と再送の判定](overview.md#起動と再送の判定)
 
 ## 計算・公開・照会
 
@@ -965,9 +965,9 @@ runMarketQaとgetMarketのQA行は共通型を使う。OISとFRAはREPRICE（各
 ```json
 {
   "purpose": "ACTUAL", "scope": {"book_key":"PL-A"},
-  "common": {"ref_as_of":"2025-04-15T16:00:00+09:00","pricing_setting_id":"00000000-0000-4000-8000-000000000021","execution_setting_id":"00000000-0000-4000-8000-000000000022","report_ccy":null},
-  "base": {"valuation_date":"2025-04-15","trade_as_of":"2025-04-15T16:00:00+09:00","trade_record_cutoff":"2025-04-15T16:00:00+09:00","market":{"mode":"LATEST","scope":"JPY_SYN"},"market_cutoff":"2025-04-15T16:00:00+09:00","fixing_cutoff":"2025-04-15T16:00:00+09:00"},
-  "compare": {"valuation_date":"2025-04-17","trade_as_of":"2025-04-17T16:00:00+09:00","trade_record_cutoff":"2025-04-17T16:00:00+09:00","market":{"mode":"LATEST","scope":"JPY_SYN"},"market_cutoff":"2025-04-17T16:00:00+09:00","fixing_cutoff":"2025-04-17T16:00:00+09:00"}
+  "common": {"ref_as_of":"2025-04-15T16:00:00+09:00","ref_id":"00000000-0000-4000-8000-000000000020","pricing_setting_id":"00000000-0000-4000-8000-000000000021","execution_setting_id":"00000000-0000-4000-8000-000000000022","report_ccy":null},
+  "base": {"valuation_date":"2025-04-15","trade_as_of":"2025-04-15T16:00:00+09:00","trade_record_cutoff":"2025-04-15T16:00:00+09:00","market":{"mode":"LATEST","scope":"PL_JPY_BOND"},"market_cutoff":"2025-04-15T16:00:00+09:00","fixing_cutoff":"2025-04-15T16:00:00+09:00"},
+  "compare": {"valuation_date":"2025-04-17","trade_as_of":"2025-04-17T16:00:00+09:00","trade_record_cutoff":"2025-04-17T16:00:00+09:00","market":{"mode":"LATEST","scope":"PL_JPY_BOND"},"market_cutoff":"2025-04-17T16:00:00+09:00","fixing_cutoff":"2025-04-17T16:00:00+09:00"}
 }
 ```
 
@@ -989,6 +989,48 @@ PL-Aの新規債について、`getPlResults` が返す1通貨行の表示用項
   "payments":[{"event_key":"BUY_SETTLE","payment_no":1,"payment_date":"2025-04-17","ccy":"JPY","amount":-990000,"source_amount":"-990000","trade_version_id":"00000000-0000-4000-8000-000000000031"}]
 }
 ```
+
+### 取引改訂と日次PLの入出力
+
+**改訂。** 次はPL-DのV1に対する `createTradeRevision` の全要求。URLの取引IDと本文の元記録版IDは登録結果から転記する。
+
+```json
+{
+  "source_version_id":"00000000-0000-4000-8000-000000000041",
+  "operation":"CHANGE", "reason":"合意解約",
+  "effective_from":"2025-04-16T00:00:00+09:00",
+  "termination":{
+    "end_date":"2025-04-16",
+    "extinguish":[{"event_key":"REDEEM","payment_no":1}],
+    "retain":[],
+    "settlement":{"amount":"980000","ccy":"JPY","payment_date":"2025-04-18"}
+  }
+}
+```
+
+- `source_version_id` はその取引の最新確定**記録版**。変更元の条件は、その記録版の日程から要求のeffective_from時点で選ぶ。終了境界effective_toは省略時に次の既存区間開始、なければ上限なし。指定時は同一区間内の後の時刻まで（上限を含まない）。以後の条件は元の日程を引き継ぐ。履歴の空白、無効な区間、異なる取引の指定を拒否する。
+- CHANGE／CORRECTは商品の下書き差分 `changes`（例 `{"book_key":"PL-OUT"}`）又は `termination` の一方を取る。版・取引ID、商品、登録参照版は変更不可。解約の発効は終了日開始（JST）。消滅・残存は既存の受払キーの配列。残存の変動額は確定根拠と額が必要。retainの該当要素に符号付き `amount` と `fixing_version_ids[]` を持たせ、必要な全観測と契約式の額を照合する。精算は符号付き十進文字列・参照版の通貨・調整済み営業日。PL-Dの訂正はsourceをV2、operationをCORRECT、発効は同じ、元の消滅・残存指定を保持し、同じ精算を `"981000"` に置換する。既存の解約を訂正する際は解約前の条件と現精算を併記する。精算自体の誤登録を取り消すCORRECTはsettlementを明示nullとし、payment_changesで当該キーをVOIDとする。
+- 新旧の日程を一意に対応付けられない場合や計上済みの訂正は `payment_changes[]` に旧 `event_key,payment_no`、`action=KEEP|REPLACE|VOID`、置換なら再生成後の版内キー `replacement` を指定する。例の単一精算の訂正は同じキーへのREPLACEと解釈する。商品条件から生成した日程との一致が必要。CANCELは発効区間と理由だけを指定し、変更・解約・精算を指定できない。
+- 既存のPATCH、previewTrade、commitTrade、discardTradeを使う。読取とプレビューを除く書込みはX-Operation-Idで再送する。プレビュー・版照会に `source_version_id,operation,effective_from,effective_to,contract_state,reason,termination,payment_diff[]`（経済キー、操作、変更前後の条件版・版内キー・日付・通貨・金額又は式）を追加する。確定はプレビューと同じ検証を行い、必須理由は最終保存した値と照合する。日程・キー不整合は422と項目パス、編集競合・前版相違は409と現行版ID。競合下書きは元版が更新されても自身のトークンと理由で破棄できる。[採用規約](valuation.md#取引改訂と日次plの解決順)
+
+**条件の型。** OpenAPIではPLの要求をpurposeで、ContextDetailの追加項目を計測種別で判別する。余分な項目を拒否する。全日付は暦日、時刻はオフセット必須。各締切を独立に保存し、業務日への切捨てや相互の代入を行わない。
+
+| 項目 | 検証と解決 |
+|---|---|
+| scope | 空でなく重複のない `trade_ids[]`、`book_key`、`portfolio_version_id` のいずれか。直接検索ではbook_keyに商品とCF通貨の絞込み（`product,cf_ccy`）を併用できる。版指定は公開済みの対象抽出条件を展開して固定する。存在しない指定は422。取引IDが有効になる前の側は対象外 |
+| common | ref_as_of、任意のref_id（省略時STANDARD）、公開pricing_setting_id・execution_setting_id、任意のreport_ccy。参照の有効性はconfirmPvと同じ。両側・期間だけの対象も含めて商品のモデル、設定と参照版の一致、報告可能通貨を検証する。期間換算規則はEXECUTIONの `rules.period_cf_fx` から決める（省略時COMPARE_DATE）。新規確認時はDAILY_PL対応の生存評価版が1種類必要 |
+| base・compare | 両側必須。取引基準時点を仮想の比較側に送ると422。実績・清算価格・決済明細の不足を単位別警告にする点を除き、各側の時点解決は通常PVと共通。LATESTのscope又はEXPLICITのmarket_idの一方でロック済み、使用可能、市場日≦評価日の版を選ぶ。LATESTは最終観測とロックがともに市場情報締切以下の候補を通常PVの順で選ぶ。EXPLICITは指定IDを保持し、動的な順位付けはしない。両側とも指定版の参照・市場原点と対象商品の整合を確認する。途中日の換算市場・経路不足は警告で保存し、原通貨を計算できる |
+| confirmPl・getContext | `kind=PL,context_id,requested,resolved_at,purpose,ref_id,pricing_setting_id,execution_setting_id,eval_logic_id,report_ccy,period_cf_fx,base,compare,targets[],payments[],payment_markets[],warnings[],submitted_job_id`。各側に評価日・全時点、取引集合・市場・Fixing集合ID、`members[]`（取引、記録版、条件版、担保）、先物の決済明細版と価格版。仮想は比較側のtrade_as_ofに継承値を表示。動的な停止情報と保存済み警告を区別する |
+| 対象・受払 | `targets[]` はtrade_id、`reasons[]`（BASE／COMPARE／PERIODの集合）、`currencies[]`、該当時はVMの比較記録版・照合区間と差分。各対象を1回数え、件数は `counts.{base,compare,period_only,target,payments}`。期間のみはreasonsがPERIODだけの取引数。paymentsは固定した計上予定行数で、金額未解決を含む。受払は取引、経済キー、種別、記録版、条件版、帰属版、元の支払明細又はstatement_idとreceipt_key、日付・通貨、確定額又は算式・必要観測。仮想VMの帰属不一致は候補を証跡にだけ残す。実損益で期間中だけ保有した先物の決済明細が不足し、受払の有無を確認できない場合はPERIODを理由に含め、警告を付ける。架空の入出金行は返さない |
+| 換算・警告 | `payment_markets[]` は換算適用日、scope、market_cutoff、market_id又は不足原因。警告・確定診断は `code,trade_id,location,field`（locationはBASE／COMPARE／PERIOD）と判明した版・受払キー・観測業務キー・期限・締切・不足入力、換算専用なら `conversion_only=true`。PL-GはPERIODのFLOATING_BOND_COUPON、SYN-ON／ON／04-15、期限04-16 10:00 JST、MISSING_FIXING。重複する観測は同じ版に用途を列挙する |
+
+**日次PL用の市場。** [PL-E・Hの試験市場](acceptance.md#日次plの実装と検算)は公開BUILDのmarket_format=PL_MULTI_CSA、scope=PL_FXを使う。publishSettingはマルチCSAの9構成、USDのZの親・発行体・銘柄単位、全QA日程を検査する。createMarketは当該日程と同じBUILD版で採用された17行を固定する。getMarket・getBuild・runMarketQaは市場形式と依存を返す。curve_date指定時の9本の通貨別係数と、発行体の信用調整後係数を区別する。PL_JPY_BONDとPL_JPY_ONはJPY_CARRYの既存APIで扱う。
+
+**起動と照会。** confirmPlはX-Operation-Id、startPlとreplayJobはIdempotency-Key。再送は市場・稼働版の検査より先、内容違いは409。初回起動で競合した別キーは409 CONTEXT_CONSUMED・追加ジョブ0件。停止・評価版変更による初回拒否は1件で条件を消費する。通常PV・What-if・PLの起動先の取り違えは422・未消費。再実行は元ジョブの状態と元版ワーカーを既存規約で検査し、停止後も元の市場、欠落を含む両側の入力、期間受払、換算用の市場を使う。結果を変えるには新しい条件を確認する。
+
+- `listRuns` はkind=EVALUATION。PLは共通のmarket_idに基準市場IDを返し、両側の市場ID・評価日・目的を併記する。valuation_dateはどちらかの評価日、market_idは両側又は期間換算、trade_id・book_keyは両側又は期間帰属に照合する。同じジョブは1行。詳細と結果は同じcontext_id、TRADE件数、結果区分を返す。
+- `getPlResults` のkindはOFFICIAL／UNIT_ERRORS／NO_RESULT。itemsは取引ID、原通貨順。成功時のpaymentsはその通貨だけを日付・キー・番号順に返す。確認時の根拠に丸め前のamount、実績版・原行、VMなら清算日と入金日を付ける。両側の価格根拠には条件版・残存CF・割引構築物・使用観測又は清算日別残高を付ける。報告行は取引ごとに `base_pv,compare_pv,period_cf_total,value,contributions[],diagnostic`。内訳は側又は受払キー・原額・通貨・規則・適用日・市場・経路各辺の向きと採用版・受渡日・S・換算額を返す。換算失敗時は不足箇所を示し、不完全な合計はnull。
+- 原通貨失敗は全必要通貨でstatus=FAILED。側の状態はNOT_IN_SCOPE／VALUED／FAILED、期間は失敗箇所を診断で示す。両PV・期間合計・PLはnull、paymentsと価格根拠は空。確定診断はBASE、COMPARE、PERIOD、業務キー、コード順にすべて表示し、成功した側の値は試行診断で照会する。原通貨成功で換算だけが失敗した場合、ジョブの成功件数・終端状態は変わらない。[画面確認](ui_flow.md#日次plの画面確認)
 
 ### 結果の集計と失敗診断
 

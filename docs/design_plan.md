@@ -85,7 +85,9 @@
 
 実装単位4は3カ月EURIBOR先物を扱う。2026年6月限8枚の買いについて、公式清算価格・実入出金・理論価格を別々に検算する。決済明細と市場の訂正前後で日別残高を再現し、最終清算後の確認期間と入力不足も照合する。[先物の受入手順](design/acceptance.md#euribor先物の登録清算と再実行)・[保存](design/data_model.md#euribor先物の入力版と清算明細の保存)・[登録・評価API](design/execution_api.md#euribor先物の登録決済評価)・[画面](design/ui_flow.md#euribor先物の画面確認)
 
-実装単位5「評価日What-if」の詳細設計をまとめた。最初は割引債の通常PVを同日と1年後に評価し、2本のOISと発行体Zの原行・QAを照合し、元市場の訂正・停止後も当時の額と係数を再現する。続いてIRSの固定集合、FXの担保別換算、先物の最終清算を結果APIで照合する。専用画面は段階4で扱う。次の詳細設計は実装単位6「実損益・仮想損益」。[合成入力と受入手順](design/acceptance.md#評価日what-ifの実装と再現)・[市場形式・換算・試行の境界](design/acceptance.md#市場形式換算試行の受入境界)・[計算](design/valuation.md#固定した日程と入力版によるcarry評価)・[受付](design/execution_api.md#評価日what-ifの確認と再実行)・[保存・復元](design/data_model.md#評価日what-ifの条件と評価根拠の保存)
+実装単位5「評価日What-if」の詳細設計をまとめた。最初は割引債の通常PVを同日と1年後に評価し、2本のOISと発行体Zの原行・QAを照合し、元市場の訂正・停止後も当時の額と係数を再現する。続いてIRSの固定集合、FXの担保別換算、先物の最終清算を結果APIで照合する。専用画面は段階4で扱う。[合成入力と受入手順](design/acceptance.md#評価日what-ifの実装と再現)・[市場形式・換算・試行の境界](design/acceptance.md#市場形式換算試行の受入境界)・[計算](design/valuation.md#固定した日程と入力版によるcarry評価)・[受付](design/execution_api.md#評価日what-ifの確認と再実行)・[保存・復元](design/data_model.md#評価日what-ifの条件と評価根拠の保存)
+
+実装単位6「実損益・仮想損益」は、円の割引債を新規購入するPL-Aから始める。両端と期間中の取引、解約・遡及訂正の前後、決済実績の不足、先物のVM帰属、報告通貨への換算をPL-A〜Hで照合する。次の詳細設計は実装単位7「シナリオ損益・感応度」。[実装と検算](design/acceptance.md#日次plの実装と検算)・[結合試験](design/acceptance.md#日次plの結合試験と公開境界)・[取引改訂と計算](design/valuation.md#取引改訂と日次plの解決順)・[API](design/execution_api.md#取引改訂と日次plの入出力)・[保存と公開](design/data_model.md#日次plの取引改訂と条件の固定)・[画面確認](design/ui_flow.md#日次plの画面確認)
 
 ### 段階3　オプションとボラティリティ
 
