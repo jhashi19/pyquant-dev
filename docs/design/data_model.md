@@ -458,8 +458,8 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 
 **DBによる試行の書込みと公開。**
 
-1. 固定context_memberの取引版にFX_FORWARD又はSTIR_FUTUREを含む評価ジョブでは、unit_result・pv_cfと、FX価格・辺・報告・寄与、先物評価明細・日次行・決済根拠の各試行行にBEFORE INSERTトリガを置く。親runをSELECT FOR UPDATEしてから、RUNNING、published_attempt_id IS NULL、current_attempt_id=行のattempt_id（非NULL）、lease_until IS NOT NULLかつlease_until ≥ clock_timestamp()を検査する。対象外の取引・版・通貨は拒否する。これらの行のUPDATE／DELETEをDBで拒否する。旧商品だけのジョブは既存の保存経路に従う。
-2. 計算結果又は単位診断を確定する終端（COMPLETED、COMPLETED_WITH_ERRORS、FAILEDかつALL_UNITS_FAILED）へのrunのBEFORE UPDATEでは、ロック取得後のOLDから同じ状態・現行試行・期限条件を再検査する。完了2状態はNEW.published_attempt_id、FX又は先物を含むジョブの全失敗はワーカーが終端UPDATEで明示したNEW.failed_attempt_idが、非NULLのOLD.current_attempt_idと一致することを要求する。これで新旧両試行の件数が同じ全失敗でも、旧試行からの更新を拒否できる。全失敗時はNEW.published_attempt_id IS NULL。旧単一通貨商品だけを扱う旧実行物が全失敗時にfailed_attempt_idを指定しない場合だけ、DBが親ロック下のOLD.current_attempt_idで補う。回収による再待機・基盤障害・取消には既存の状態遷移を適用する。
+1. 固定context_memberの取引版にFX_FORWARD又はSTIR_FUTUREを含む評価ジョブ、又はPV_WHAT_IFの評価ジョブでは、unit_result・pv_cfと、FX価格・辺・報告・寄与、先物評価明細・日次行・決済根拠の各試行行にBEFORE INSERTトリガを置く。親runをSELECT FOR UPDATEしてから、RUNNING、published_attempt_id IS NULL、current_attempt_id=行のattempt_id（非NULL）、lease_until IS NOT NULLかつlease_until ≥ clock_timestamp()を検査する。対象外の取引・版・通貨は拒否する。これらの行のUPDATE／DELETEをDBで拒否する。旧商品だけの通常PVは既存の保存経路に従う。
+2. 計算結果又は単位診断を確定する終端（COMPLETED、COMPLETED_WITH_ERRORS、FAILEDかつALL_UNITS_FAILED）へのrunのBEFORE UPDATEでは、ロック取得後のOLDから同じ状態・現行試行・期限条件を再検査する。完了2状態はNEW.published_attempt_id、FX又は先物を含むジョブ及びPV_WHAT_IFの全失敗はワーカーが終端UPDATEで明示したNEW.failed_attempt_idが、非NULLのOLD.current_attempt_idと一致することを要求する。これで新旧両試行の件数が同じ全失敗でも、旧試行からの更新を拒否できる。全失敗時はNEW.published_attempt_id IS NULL。旧単一通貨商品の通常PVを扱う旧実行物が全失敗時にfailed_attempt_idを指定しない場合だけ、DBが親ロック下のOLD.current_attempt_idで補う。回収による再待機・基盤障害・取消には既存の状態遷移を適用する。
 3. その試行の実際の（取引,条件版,原通貨）とコンテキストから求めた集合を双方向に比較する。同じFX取引に成功・失敗を混在させない。残存成功は有限PV 2行・契約に一致するCF各1行・価格明細1件・経路全辺。決済済み成功はゼロ2行・CFと辺0・SETTLED明細1件。価格明細・報告寄与の親PVは全て同じ試行の成功行（pv IS NOT NULL）でなければ公開を拒否する。失敗取引は同じ診断で両通貨額NULL、CF・価格・報告行は各0。
 4. context.report_ccy IS NULLなら当該試行のreport_resultと子は0件。指定時は原通貨成功のFX単位と報告親を一対一で突合し、指定通貨・元版・順序付き2寄与とAPIの状態別の根拠を検査する。換算失敗も報告親1件。取引ごとに数えた対象数=S+F>0、成功数S・失敗数FとNEWの3件数が完全一致し、F=0ならCOMPLETED、S>0かつF>0ならCOMPLETED_WITH_ERRORS、S=0ならALL_UNITS_FAILEDを要求する。
 5. 終端トリガが同じトランザクションで失敗単位ごとのjob_unit_errorを確定し、attempt_idは部分失敗のpublished_attempt_id又は全失敗のfailed_attempt_idと一致させる。旧版ワーカーのrun終端更新でも同じ転記を行う。確定診断と固定された対象・通貨の表への直接書込みをアプリに許さず、移行後の生成は該当DBトリガに限る。終端済みrunの公開・確定診断の参照先を後から変更できない。検査不合格は終端更新・診断転記を一括で取り消す。
@@ -497,6 +497,26 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 3. confirmPvは入力解決の最初に既存のtrade_version、market、worker_runtime、setting、reference_set、fixing_versionに続けてvm_statementもIN SHARE MODEでロックする。全ロックの取得後に締切以前の封印済み最新版とその受払を読み、条件保存のコミットまで保持する。登録が先ならコミット後の版を締切込みで判定し、確認が先なら登録は待機する。封印済みの子は不変なので複数取引の確認中にも明細が混在しない。
 
 output_unitは1取引1件、unit_currencyは仕様からEURを1件生成する。先物評価にも[試行の終端検査](#fxフォワードの契約と評価試行の保存)を適用する。親ロック後のDB時計で現行試行とリースを再検査し、部分成功のpublished_attempt_id／全失敗のfailed_attempt_idに結ぶ。失敗単位はEURのPVがNULL・job_unit_errorが1件、先物明細・日次行・CF・報告寄与は0件。報告EURの成功単位は従来の単一通貨と同じ読出しで1寄与。旧単一通貨版やFXには先物明細を要求しない。[APIの結果型](execution_api.md#euribor先物の登録決済評価)
+
+## 評価日What-ifの条件と評価根拠の保存
+
+実装単位5のマイグレーションには先行単位に続く未使用の番号を使う。既存のcontext・context_member・evaluation・試行表を使い、元のPVと派生PVを個別のcontext_idで保存する。実装前の通常PV、拒否ジョブ、元版の再実行を含むダンプは同じIDで読めることを移行条件とする。
+
+| 保存先 | キーと確定時の検査 |
+|---|---|
+| context・pv_what_if | contextに目的PV／PV_WHAT_IF（旧行・旧INSERTの既定はPV）を持つ。pv_what_ifは子context_idをPK/FKとし、source_context_id、root_context_idをcontextへ、ジョブ指定時だけ(source_job_id,source_context_id)をevaluation(job_id,context_id)のUNIQUEへ複合FKで結ぶ。コンテキスト指定時のsource_job_idはNULL。modeはCARRY。子の評価日はcontext.valuation_date、t0はrootの市場、dとsはrootとsourceの評価日から読む。 |
+| 元条件と構成員 | 新規に割り当てた子へ元と同じtrade_set_id、market_id、fixing_set_id、ref_id、価格・実行設定ID・eval_logic_id、全情報締切・業務時点とreport_ccyを写す。子のcontext_memberはrootの（取引,版,担保）集合との双方向の集合差が空であることを検査する。BUILD版・構築用Fixing集合は同じ市場から取得する。子が参照する先物価格列と決済明細版はrootのcontext_memberの確定入力を共有する。派生の先物入力は(root_context_id,trade_id,trade_version_id)で元の決済版・日別価格列を参照し、評価・結果も同じ経路で解決する。子のt1で通常PV用の価格充足検査をやり直して元列を書き換えない。 |
+| 確認と診断 | 確認時のissuesを子条件に固定する。取引版・欠落観測・用途・集合や清算日・価格種別を保存し、その取引版は子の構成員に照合する。評価時の原因は同試行・取引で別途記録し、部分失敗はpublished_attempt_id、全失敗は明示したfailed_attempt_idからjob_unit_errorと原因行を確定する。報告換算だけの失敗原因はreport_result側に保存する。 |
+| 係数と換算根拠 | 前進時に実際に割り引くpv_cfへ、同試行・取引・通貨・イベント・支払番号をPK/FKとする子を置く。元構築物IDは当該CFのdiscount_artifact_idと同一、元市場が採用する構成を参照する。t1、P、D₀(t1)、D₀(P)を保存し、係数は正・有限、親のdiscount_factorがその比であることを検査する。予測の観測には元Qの構築物・U,V・係数、実績の観測には固定集合員FKを使う。同日計算は元商品と同じ根拠形式。先物は発生・決済の日次行で根拠を保存する。 |
+| 報告寄与 | CARRY_FORWARDは[既存の報告結果](#fxフォワードの契約と評価試行の保存)の試行・取引・原通貨・報告通貨に結ぶ。各辺の原クォートはroot市場の(market_id,quote_key,decision_id,quote_version_id)、係数は同市場の構成キー・構築物IDに複合FK。報告用担保USD・元／新受渡日・両日の係数・向きを照合する。寄与単位の失敗は同じ市場と解決できた日付・不足原因を残す。現物受渡FXの価格明細の係数は取引担保の元構築物と照会日から求めたCarry係数を検査し、各辺の元相場と派生価格を区別する。単一通貨のZERO／IDENTITYの読出し規約は従来通り。 |
+
+**条件の生成。** 操作ID照合後、直前のコンテキストをロックして初回起動の有無を判定する（通常PVの初回起動も同じ行をロックする）。ジョブID指定ではそのジョブに結ぶ条件を選び、起点ジョブの状態を確認する。元市場の停止とworker_runtimeの生存・ハッシュを既存の受付と同じ時計・トランザクションで検査する。既に確定した通常PVだけをrootとし、直前が派生ならそのrootを継承する。新しく作る子から既に存在する封印済みの親だけを指せるようにし、自己参照、rootの付替え、派生を通常PVとして挿入する操作を拒否する。子の目的とpv_what_if行の1対1、max(t0,s)≤t1、固定列・構成員の一致をコミット時に検査する。親子参照・構成員・警告・操作受付を一括保存し、pv_what_ifを構成員・診断の挿入後に封印行として挿入する。遅延制約で派生contextに必ず封印行が1件あることを検査する。構成員・確定入力・確認診断への追記では子contextをロックし、封印行があれば拒否する。封印行と確定した各行の更新・削除もDBで拒否する。封印済み条件を参照する次の派生には別のcontext_idを割り当てる。通常PVの構成員・先物入力も確定後に追加・変更できないようにする。既存通常条件へは移行時に通常条件用の封印行を補い、新しい通常条件では遅延制約トリガでコミット時に自動生成する。条件の生成順序と旧ワーカーのINSERT形式を保つ。
+
+**起動・試行。** evaluation.source_job_idはreplayの起点用とし、What-ifの初回はNULL、operation=PV。派生元ジョブはpv_what_ifに保存するので既存のsubmit_onceと操作別依頼キーの一意制約がそのまま効く。起動は依頼キーを先に照合し、未処理なら直前→子のコンテキスト、元市場、生存ワーカーの順にロック・再検証する。消費済みの子を別キーで再消費できない。起点ジョブの終端状態は不変で、未消費だった直前の条件の新規起動はその行ロックで直列化する。拒否時はREJECTEDと原因・子の消費を一括保存する。
+
+元評価版の実行物がCarry評価を実装していることは、wheelに同梱した機能宣言PV_CARRYで照合する。登録時にハッシュ検証済みwheelの宣言だけをlogic_capability(logic_id,capability)に固定する（複合PK、logic_versionへのFK）。宣言のない旧wheelの登録・復元は0行、同じwheelと依存ロックの再登録は同じ集合になる。実装前の実行物にCarryを後付けしない。確認・起動時は元版に一致する生存ワーカーを選べばよく、通常PVの「生存版は1種類」の検査は派生に適用しない。取得後は固定したL1のワーカーが通常PV／派生PVの目的を判別する。PV_WHAT_IFには単一通貨だけのジョブも含めて[試行書込み・全失敗終端の検査](#fxフォワードの契約と評価試行の保存)を適用する。前進時の非ゼロ異通貨換算を必要とする単一通貨商品にも、成功した取引に報告親1件・原通貨ごとに1寄与を要求する。ZERO／IDENTITYだけの単一通貨は元の公開結果から1寄与を再現できる。元係数・換算・診断の子も現行試行・有効リースを親runのロック後に検査して追記する。失効試行の子、異なる固定市場の構築物、失敗PVへの成功明細は公開できない。
+
+復元時は元と直前の条件、評価・構築・Fixing・決済版、当時の実行物と両ハッシュを照合する。派生のreplayは同じ子と新job_idを持ち、元条件の市場が停止済みでも元条件の数値を再現する。[条件と復元の受入手順](acceptance.md#評価日what-ifの実装と再現)
 
 ## 日次PLとリスクの保存・復元
 

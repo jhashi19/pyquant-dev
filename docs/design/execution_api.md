@@ -359,12 +359,41 @@ J1の `PvResults` 例を示す。末尾040はJ1、030はC1、010はT1、011はV1
 | 判定箇所 | 条件 | 応答と保存 |
 |---|---|---|
 | 確認時の起点 | 元PVジョブが `COMPLETED`、`COMPLETED_WITH_ERRORS`、`FAILED`、`CANCELLED` のいずれかなら、保存済み入力から開始できる。未起動の確認済みPVコンテキストは直接指定できる。起動済みコンテキストを直接指定した場合も、その起動ジョブに同じ状態判定を適用する | `REJECTED` 又は非終端なら409 `WHAT_IF_SOURCE_NOT_ELIGIBLE`、元状態を返し、新規コンテキスト・ジョブは各0件 |
-| 確認時の共通条件 | 指定日が元市場日より前、旧P1等の非対応設定、対象に未対応商品が1件でも混在、又は必須の版・集合そのものが解決不能 | 422、理由と該当日・設定版・取引版等。新規コンテキスト・ジョブは各0件 |
+| 確認時の共通条件 | 指定日が元市場日又は直前の条件の評価日より前、旧P1等の非対応設定、対象に未対応商品が1件でも混在、又は必須の版・集合そのものが解決不能 | 422、理由と該当日・設定版・取引版等。新規コンテキスト・ジョブは各0件 |
 | 確認時の市場・ワーカー | 元市場はロック済み・利用可能であること。元評価ロジック版・実行物と依存ロックの両ハッシュに一致する生存ワーカーが1台以上必要。他版との併存は可 | 停止済みなら422 `MARKET_STOPPED`、一致版がなければ422 `EVAL_LOGIC_UNAVAILABLE`。各0件。後継市場・現行ロジックで評価するには新しい基準PVを作る |
 | 起動時の競合 | まず既存の依頼キーを照合。新規キーの場合は上記の起点・市場の停止・一致版の生存を受付時に再検証する | 適格なら202で元版を固定した新ジョブ。確認後に不適格となった場合は409、該当理由付きの `REJECTED` 1件・試行0件。受付済みの同一依頼の再送は既存の受付結果・実行IDを返す |
 | 取引の計算と報告換算 | Fixing集合内の必須観測・先物清算価格の欠損、必要日のカーブ・カレンダー範囲外は、該当取引で判定する。確認時に特定できても警告として提示して起動を許可する。対象1件でも同じ扱い | 原通貨PVの失敗はその取引を `null`、成功分だけを集計し、一部成功は `COMPLETED_WITH_ERRORS`、全件失敗は `FAILED`。報告換算だけの失敗は原通貨の成功件数・ジョブ状態を維持し、換算不能件数を別に返す |
 
-固定Fixing集合が空でも集合自体は有効である。確認APIには全取引の日程展開や価格計算を要求しない。結果には不足の対象、計算工程（原通貨評価又は報告換算）と根拠版を残す。[数理規約](valuation.md#段階2の評価日what-if)・[境界の受入例](acceptance.md#段階2の評価日what-if)
+固定Fixing集合が空でも集合自体は有効である。確認APIは固定済みの日程・観測・清算日のキーから不足を検査する。全取引の価格計算は起動後に行う。結果には不足の対象、計算工程（原通貨評価又は報告換算）と根拠版を残す。[数理規約](valuation.md#段階2の評価日what-if)・[境界の受入例](acceptance.md#段階2の評価日what-if)
+
+### 評価日What-ifの確認と再実行
+
+条件確認を `confirmPvWhatIf` POST `/contexts/pv/what-if` に追加する。要求は次の2形式のoneOfで、IDは実際のUUID、valuation_dateはISO日付。ジョブを起点とする例を示す。
+
+```json
+{"source_job_id":"00000000-0000-4000-8000-000000000010","valuation_date":"2026-04-15"}
+```
+
+もう一方はsource_job_idをsource_context_idに置き換える。IDは一方だけを必須とし、他方のキーはnullでも受け付けない。市場・締切・対象取引・設定・報告通貨等の上書きも422 INVALID_FIELDと該当パス。存在しないIDは404、PV以外の起点は422 INVALID_FIELD。保存操作なのでX-Operation-Id必須。同一操作ID・同一要求は保存済みの200と同じ子context_id、内容違いは409 OPERATION_CONFLICT。
+
+| 操作 | 固定する条件・判定 |
+|---|---|
+| confirmPvWhatIf | ジョブIDなら指定したジョブ自身の状態とcontext_idを使う。コンテキストIDならその条件を初回消費したジョブの状態を使い、未消費なら確認可。後続のreplayの状態で初回の状態を上書きしない。起点状態、日付・設定・必須版、元市場の停止、元評価版の可用性を検査する。状態別HTTPは上表に従う。日付の後退はINVALID_VALUATION_DATE、Carry非対応の設定・商品はINVALID_SETTING、保存すべき入力版自体が欠ける場合はMISSING_CONTEXT_INPUT。原PVと同じ実行物がCarryを実行できない場合は422 EVAL_LOGIC_UNAVAILABLE。 |
+| 確認200・getContext 200 | 子には新context_idを付け、valuation_dateは指定日。元のtrade_as_of・trade_record_cutoff・market_cutoff・fixing_cutoff・ref_as_ofと解決済み各版を返す。requestedは確認要求。派生条件だけにwhat_ifを追加し、mode=CARRY、source_context_id（直前）、source_job_id（ジョブ指定時のID、条件指定時はnull）、root_context_id（最初の通常PV）、market_date、base_valuation_date（rootの評価日）、source_valuation_date（直前）、valuation_date、issues[]を必須とする。既存warningsの現在の市場停止等と、確認時に保存したissuesを個別に返す。 |
+| startPv | 既存のPOST /jobs/pvへ子の{context_id}とIdempotency-Keyを送る。新規キーでは子の未使用と直前の起点の適格性を再検査する。コンテキスト指定で確認後に親が初回消費されていれば、そのジョブの現在状態を調べる。元市場の停止と、元の評価版・両ハッシュに一致する生存ワーカーも再検査する。他版と併存しても元版で受付。成功は202、新しいEVALUATIONが1件、受付のsource_job_idはnull。適格性喪失は子を消費して409・REJECTEDのjob_idと原因、試行0件。 |
+| 再送・同条件再実行 | 同じ起動キー・同じ子は200で同一受付ジョブ、拒否済みなら同じ409とID。別の子に同じ起動キーは409 IDEMPOTENCY_CONFLICT、消費済みの子に新キーは409 CONTEXT_CONSUMED、ともに新規ジョブ0件。replayJobは既存経路を使い、元What-ifジョブと同じ子context_id・指定日・元版を使う。元市場停止後も同一条件再実行可。同じ子からさらに日付を進める操作にはconfirmPvWhatIfで別の子を作る。 |
+
+**不足の照会。** 既存previewFixingRequirementsのpurpose=WHAT_IF（source_context_id・valuation_date）は固定集合を読む。purpose=CONTEXTに派生条件を渡した場合も同じ指定日の判定を返す。再派生を含め、最初の通常PVの評価日と比較してFixing期限を決める。WHAT_IFプレビューも日付の後退を422 INVALID_VALUATION_DATEとし、照会では子条件・ジョブを作成しない。後日の確認済み版を引かない。確認200のwhat_if.issuesは判明した取引別の警告で、各行にtrade_id,trade_version_id,codeと不足根拠を付ける。MISSING_FIXINGは既存のfixing_requirement（全uses・due_at）とfixing_set_id、清算価格不足はcontract_spec_id,clearing_date,price_kind、明細不足はstatement_id,coverage_through、範囲外は対象の構成／カレンダーキーと照会日・両端。固定入力から確認できる必須Fixingと清算日の欠落は必ず列挙する。同一対象・業務キーは1行、取引ID・コード・業務キー順。受払額の算出や全件の試算を確認の前提にしない。
+
+**結果の照会。** getJobとgetPvResultsは派生条件に同じwhat_ifの来歴を返し、listRunsはkind=EVALUATION、valuation_dateは子の日付で絞る。同日を含め再計算した値をgetPvResultsの従来のitems・product_details・report_resultsへ載せる。原通貨の全成功／一部成功はOFFICIAL、全件計算失敗はUNIT_ERRORS、拒否・取消・基盤失敗はNO_RESULT。派生結果のunit_issues[]には終端時に確定した取引別の失敗根拠を確認時と同じ型で返す（成功取引・NO_RESULTは該当行0件）。部分失敗でも失敗行はpv=null・cashflows=[]、成功分だけを通貨別に集計する。coverageは取引単位でFXも1件。
+
+派生PVのcashflowsにはcarry_discountを追加し、前進時に割引を行った行だけに {artifact_id,valuation_date,payment_date,df_at_valuation,df_at_payment} を返す。割引係数は後者を前者で割った値。その他の行はこの項目を省略する。通常PVはwhat_if・unit_issuesを省略し、旧結果も従来の形式で取得できる。
+
+前進時の非ゼロ異通貨寄与はmethod=CARRY_FORWARD。rateは元市場で導いた報告通貨額／原通貨1単位、spot_dateは新しい共通受渡日、market_idは元市場、collateral_ccy=USD。spot_componentsに経路順で各原スポット・向き・観測版と原行・元受渡日、その日と新受渡日で使ったUSD担保両曲線のID・係数・換算値を返す。各辺のspot_dateは原観測の受渡日、common_dateはv1。hub_discountsは元曲線の絶対日付の係数。
+
+取引価格のspot_componentsは各辺を元ペアのv0へ揃えた根拠（common_date=v0）で、product_detailsのspotは取引担保でv1へ送った値、spot_date=v1、discountsはt1を原点とするv1・Tの係数。前進時のOUTSTANDINGでは元ペアの受渡日と取引担保の係数をcarry_origin={spot_date:v0,spot:S,discounts:{base,quote}}にも返し、各通貨ではdf_at_origin_spot、df_at_valuation、df_at_spot、df_at_deliveryを元曲線上で示す。SETTLEDではこの根拠を省略する。
+
+ZERO／IDENTITYの順序と省略項目は既存の[原通貨と報告寄与の契約](#現物受渡fxの登録と評価)に従う。同日再現は元評価日の報告方式。レートを得る前の失敗ではmarket_idを保持し、rate・spot_dateはnull、spot_components=[]、算出済みの照会日は診断側に残す。有限レートを得た後の積の失敗ではレートと辺を保持する。換算だけの失敗は該当寄与とその取引の報告額がnull、diagnostic_codeと不足した構成／日付を示し、conversion_failedを取引につき1増やす。計算できた寄与と原通貨額・原通貨の成功件数を保持する。指定なし又は換算成功0件のreport_totalはnull。先物の価格と決済は[EURIBOR先物の応答型](#euribor先物の登録決済評価)を使う。
 
 ## Fixing管理と商品別取引のAPI
 
