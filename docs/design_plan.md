@@ -87,7 +87,11 @@
 
 実装単位5「評価日What-if」の詳細設計をまとめた。最初は割引債の通常PVを同日と1年後に評価し、2本のOISと発行体Zの原行・QAを照合し、元市場の訂正・停止後も当時の額と係数を再現する。続いてIRSの固定集合、FXの担保別換算、先物の最終清算を結果APIで照合する。専用画面は段階4で扱う。[合成入力と受入手順](design/acceptance.md#評価日what-ifの実装と再現)・[市場形式・換算・試行の境界](design/acceptance.md#市場形式換算試行の受入境界)・[計算](design/valuation.md#固定した日程と入力版によるcarry評価)・[受付](design/execution_api.md#評価日what-ifの確認と再実行)・[保存・復元](design/data_model.md#評価日what-ifの条件と評価根拠の保存)
 
-実装単位6「実損益・仮想損益」は、円の割引債を新規購入するPL-Aから始める。両端と期間中の取引、解約・遡及訂正の前後、決済実績の不足、先物のVM帰属、報告通貨への換算をPL-A〜Hで照合する。次の詳細設計は実装単位7「シナリオ損益・感応度」。[実装と検算](design/acceptance.md#日次plの実装と検算)・[結合試験](design/acceptance.md#日次plの結合試験と公開境界)・[取引改訂と計算](design/valuation.md#取引改訂と日次plの解決順)・[API](design/execution_api.md#取引改訂と日次plの入出力)・[保存と公開](design/data_model.md#日次plの取引改訂と条件の固定)・[画面確認](design/ui_flow.md#日次plの画面確認)
+実装単位6「実損益・仮想損益」は、円の割引債を新規購入するPL-Aから始める。両端と期間中の取引、解約・遡及訂正の前後、決済実績の不足、先物のVM帰属、報告通貨への換算をPL-A〜Hで照合する。[実装と検算](design/acceptance.md#日次plの実装と検算)・[結合試験](design/acceptance.md#日次plの結合試験と公開境界)・[取引改訂と計算](design/valuation.md#取引改訂と日次plの解決順)・[API](design/execution_api.md#取引改訂と日次plの入出力)・[保存と公開](design/data_model.md#日次plの取引改訂と条件の固定)・[画面確認](design/ui_flow.md#日次plの画面確認)
+
+実装単位7「シナリオ損益・感応度」は円債の金利クォートから始め、同じ市場を使う2取引、2年物の下方だけが構築できない場合、構築と評価のFixing訂正、FXの曲線固定、先物の理論価格差をR-A〜Dで照合する。[入力と検算](design/acceptance.md#シナリオ感応度の実装と検算)・[結合試験](design/acceptance.md#リスクの結合試験と公開境界)・[計算](design/valuation.md#ショックの適用順と再構築の判定)・[API](design/execution_api.md#シナリオ感応度の定義と実行)・[保存と公開](design/data_model.md#リスク定義と基準条件の固定)・[画面確認](design/ui_flow.md#シナリオ感応度の画面確認)
+
+実装単位1のFixing管理と後決めIRSに続く作業は、[実装単位2の前決めIRS](design/acceptance.md#前決めirsの実装と検算)の実装・試験とする。単位7までの実装と[段階2の移行・復元](design/acceptance.md#段階2の移行と復元の受入手順)の合否を別途確認する。
 
 ### 段階3　オプションとボラティリティ
 

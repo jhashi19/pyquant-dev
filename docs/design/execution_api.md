@@ -971,7 +971,7 @@ runMarketQaとgetMarketのQA行は共通型を使う。OISとFRAはREPRICE（各
 }
 ```
 
-仮想は `purpose` を変え、`compare.trade_as_of` を省略する。リスク確認では上例の `scope,common,base` に定義版を加える。定義の項目例は、金利なら `{factor:"RATE_QUOTE",quote_key:"JPY-OIS-1Y",bucket:"1Y",shift:"0.0001",input_unit:"RATE_DECIMAL",display_width:"1",display_unit:"BP",difference:"FORWARD_AMOUNT",rebuild:"DEPENDENTS"}`。中央差分では `CENTRAL_PER_UNIT` と分母単位、FXでは `FX_SPOT`、独立辺・向き・固定辺・`FIXED_CURVES`、シナリオでは `shocks[]` に順序と絶対／相対指定を持つ。出力項目IDと定義版の組を結果のキーに使う。
+仮想は `purpose` を変え、`compare.trade_as_of` を省略する。リスク確認では上例の `scope,common,base` に定義版を加える。[リスク定義と確認要求の例](#シナリオ感応度の定義と実行)に項目の型・単位・方向をまとめる。
 
 | 判定 | 条件・結果 |
 |---|---|
@@ -1058,13 +1058,88 @@ R-Cの失敗した2Yの明細抜粋は次の通り。クォート版IDから基�
 
 ```json
 {
-  "result_ccy":"JPY", "bucket":"2Y", "unit":"JPY/bp", "status":"FAILED",
-  "base_value":null, "valuations":[], "value":null,
+  "item_id":"OIS_2Y", "result_ccy":"JPY", "bucket":"2Y", "unit":"JPY/bp", "status":"FAILED",
+  "base_value":null, "valuations":[], "denominator":null, "value":null,
   "diagnostic":{"code":"SHOCK_BUILD_FAILED","causes":[{
-    "direction":"DOWN","shift":"-6000","shift_unit":"BP","quote_key":"JPY-OIS-2Y",
+    "direction":"DOWN","risk_market_id":"00000000-0000-4000-8000-000000000078","shift":"-6000","shift_unit":"BP","quote_key":"JPY-CARRY-OIS-2Y",
     "quote_version_id":"00000000-0000-4000-8000-000000000042","reason":"INVALID_OIS","compound_factor":-0.2
   }]}
 }
 ```
 
 R-Cの結果では `coverage={success:1,target:2,failed:1,unit:"TRADE_SENSITIVITY_OUTPUT"}`、1Yの `value=-1.5625, unit="JPY/bp"`、2Yの `value=null`。ジョブ一覧・詳細でも対象2、成功1、失敗1と同じ計数単位を返す。失敗のコードは、期間変動額の実績不足は `MISSING_FIXING`、基準契約に帰属するVM実受払を特定できない場合は `VM_STATEMENT_INCOMPLETE`、換算レート不足は `MISSING_FX`。原因の入力版又は不足キーを付ける。[受入例](acceptance.md#シナリオと感応度の受入例)
+
+### シナリオ・感応度の定義と実行
+
+**定義を公開する。** 単位6の設定版APIにkind=SCENARIOとSENSITIVITYを加える。段階2では管理スクリプトからcreateSetting（201）、publishSetting・deprecate・discard（200）を呼び、画面では公開版を選択する。新規作成にはkind、setting_key、正のversion_no、ref_id、reason、rulesを指定する。全書込みにX-Operation-Idを使う。listSettingsで公開版を検索し、getSettingで取得したsetting_idをdefinition_idとして使う。以下は[円のR-BとR-C](acceptance.md#シナリオ感応度の実装と検算)のrules全文。build_setting_idと後述の確認要求のUUIDはシードの実IDに置き換える。
+
+```json
+{
+  "format_version":1,"build_setting_id":"00000000-0000-4000-8000-000000000071",
+  "items":[
+    {"item_id":"FLAT","name":"無ショック","shocks":[]},
+    {"item_id":"UP_BOTH","name":"円OIS 2銘柄を各1 bp上昇","shocks":[
+      {"seq":1,"factor":"RATE_QUOTE","quote_key":"JPY-CARRY-OIS-1Y","mode":"ABSOLUTE","shift":"0.0001","input_unit":"RATE_DECIMAL","rebuild":"DEPENDENTS"},
+      {"seq":2,"factor":"RATE_QUOTE","quote_key":"JPY-CARRY-OIS-2Y","mode":"ABSOLUTE","shift":"0.0001","input_unit":"RATE_DECIMAL","rebuild":"DEPENDENTS"}
+    ]}
+  ]
+}
+```
+
+```json
+{
+  "format_version":1,"build_setting_id":"00000000-0000-4000-8000-000000000071",
+  "items":[
+    {"item_id":"OIS_1Y","name":"円OIS 1年","bucket":"1Y","factor":"RATE_QUOTE","quote_key":"JPY-CARRY-OIS-1Y","mode":"ABSOLUTE","shift":"0.6","input_unit":"RATE_DECIMAL","display_width":"6000","display_unit":"BP","difference":"CENTRAL_PER_UNIT","denominator_unit":"BP","rebuild":"DEPENDENTS"},
+    {"item_id":"OIS_2Y","name":"円OIS 2年","bucket":"2Y","factor":"RATE_QUOTE","quote_key":"JPY-CARRY-OIS-2Y","mode":"ABSOLUTE","shift":"0.6","input_unit":"RATE_DECIMAL","display_width":"6000","display_unit":"BP","difference":"CENTRAL_PER_UNIT","denominator_unit":"BP","rebuild":"DEPENDENTS"}
+  ]
+}
+```
+
+- itemsは空でない配列。item_idは版内一意の空白でない文字列。感応度の1項目は1因子・1バケット・1出力、シナリオの1項目はshocks内の操作全体で1出力。seqは配列順に1から連番。空のshocksだけでも有効。nameと感応度のbucketは空白不可。定義版IDとitem_idの組で識別し、同じ名前やテナーの別項目を合算しない。
+- 公開時に同じ参照版の公開BUILDと因子を検証する。quote_keyはそのBUILDで校正又はモデルに用いる一意な入力を指す。独立QA・公式清算値・Fixingは操作不可。因子の通貨、担保、指数・テナー、対象構成、用途と親子関係を解決して返す。バケットの名称から対象銘柄を検索しない。実装単位7の金利はクォート操作で、ノード操作・Vegaを指定すると422。
+- modeはABSOLUTE／RELATIVE。shiftと感応度のdisplay_widthは既存の有限ASCII十進文字列。感応度では正を要求する。RELATIVEはinput_unit=RATIO、感応度のdisplay_unit=PERCENT、display_width=shift×100。ABSOLUTEの金利はRATE_DECIMAL、BP表示がshift×10,000、FXはペア価格単位でshiftと同値。表示幅の不一致、未知項目、適用不能な組合せは422 INVALID_SETTINGとrules内の項目パス。シナリオは符号付き幅を許し、display_width・display_unitを要求に含めない。
+- 感応度のdifferenceはFORWARD_AMOUNT（denominator_unitなし）、FORWARD_PER_UNIT、CENTRAL_PER_UNIT。後二者は金利ならBP、FXならペア価格単位のdenominator_unitが必須。結果unitは金額なら通貨、単位当たりなら例としてJPY/bp、JPY/(JPY/USD)。分母0は実行時にINVALID_DENOMINATOR、非有限値はNON_FINITE_RESULT。正のDF等の成否は公開・確認時に推測しない。
+
+| factor | 追加する対象と許す操作 |
+|---|---|
+| RATE_QUOTE | quote_keyを指定。OIS・預金・FRA・ベーシス・Z等の年率、DEPENDENTS。シナリオ・感応度とも使用可 |
+| FX_SPOT | pairで対象と向きを指定。FIXED_CURVESは3通貨でfixed_pairを必須とし、逆表記を同じ辺と見て対象と異なる1辺を指定する。対象と固定辺で全通貨を結べること。quote_keyは送らず、ハブ入力と各向きを解決する。2通貨なら固定辺なし。シナリオのDEPENDENTSだけは代わりにハブの原表記のpairと直接のquote_keyを要求し、fixed_pairは不可。ABSOLUTEのUSD/JPYはinput_unit=JPY/USD |
+| MODEL_PARAMETER | シナリオのみ。quote_keyは先物モデルのa又はσ、DEPENDENTS。ABSOLUTEのinput_unitは順に1/year、rate/sqrt_year。変更後のa≤0又はσ<0は市場準備の失敗 |
+
+**条件と起動。** 次はR-Cで両項目を選ぶconfirmSensitivityの要求。confirmScenarioはdefinition_idをシナリオ版に替え、例えばitem_idsにUP_BOTHだけを渡す。
+
+```json
+{
+  "scope":{"book_key":"RISK-JPY"},
+  "common":{"ref_id":"00000000-0000-4000-8000-000000000070","ref_as_of":"2025-04-15T16:00:00+09:00","pricing_setting_id":"00000000-0000-4000-8000-000000000072","execution_setting_id":"00000000-0000-4000-8000-000000000073","report_ccy":"JPY"},
+  "base":{"valuation_date":"2025-04-15","trade_as_of":"2025-04-15T16:00:00+09:00","trade_record_cutoff":"2025-04-15T16:00:00+09:00","market":{"mode":"LATEST","scope":"RISK_JPY_BOND"},"market_cutoff":"2025-04-15T16:00:00+09:00","fixing_cutoff":"2025-04-15T16:00:00+09:00"},
+  "definition_id":"00000000-0000-4000-8000-000000000074",
+  "item_ids":["OIS_1Y","OIS_2Y"]
+}
+```
+
+| 操作 | 契約 |
+|---|---|
+| 確認の検証 | [日次PLの入力](#取引改訂と日次plの入出力)のscope・common・baseだけを使い、取引は基準側で抽出する。definition_idは計測種別に対応する公開設定ID、基準市場のBUILD版に一致させる。定義版のref_idはBUILDの登録参照版。評価用参照版との互換性は通常PVと同じ。item_idsは省略で全項目、指定時は空・重複・版外を禁止し定義順に解決する。違反は422 INVALID_SETTING（definition_id又はitem_ids）。対象0件はNO_ELIGIBLE_TRADE。対象因子に必要な構成・入力が基準市場で未採用なら422 MISSING_QUOTEとitem_id、quote_key。固定FXに必要なハブ入力欠落も同じ扱い。いずれも条件を作らない |
+| 確認200・getContext | kind=SCENARIO／SENSITIVITY、context_id、requested、resolved_at、共通版・基準の解決結果、definition_id、items[]、warnings[]、submitted_job_id。各項目は公開規則と解決した対象、採用入力の版・原行、directions[]と変更予定構成を含む。BASEは共通で表示する。countsはtrades、items、target、unit、markets（BASEを含む予定数）。基準PVの不足は取引と影響項目を警告に固定する。基準市場・各構成の生成試行・構築用集合・生成版・評価版を表示し、取引別の評価用集合と区別する |
+| 受付と再実行 | 確認はX-Operation-Id、起動とreplayJobはIdempotency-Key。新規確認にはRISK対応の生存評価版が1種類必要（不適格は422 EVAL_LOGIC_UNAVAILABLE）。使用済み・別目的・市場停止・版変更と再送はPLと同じ。利用終了前に確認した定義は起動可。再実行は元の条件、指定項目、警告、元版ワーカーで方向別市場を再作成する。基準のロック市場・定義・実績は再選択しない |
+| 進捗 | getJobではmarket_progressのplanned、ready、failedと、処理済み出力単位数を分ける。市場共有数や方向数をcoverageに含めない。listRunsはEVALUATIONで市場・評価日・対象の検索はBASEを使う。計測種別違いの結果URLは422 JOB_KIND_MISMATCH |
+
+**結果の照会。** [集計と失敗の規約](#結果の集計と失敗診断)に従う。全成功・部分成功ならkind=OFFICIAL、全単位失敗ならUNIT_ERRORS、取消・拒否・基盤失敗ならNO_RESULT。結果区分kindのほか、definition_idと計測種別、確定元attempt_id、対象の定義順・取引ID・通貨順でitemsを返す。単位ID、取引・条件版、item_id、result_ccy、unit、status、base_value、valuations[]、denominator、value、diagnosticを持つ。金額差のdenominatorはnull、シナリオのbucketはnull。成功時の方向はSCENARIO、UP、又はUP・DOWN。各方向と基準の根拠には試行内のrisk_market_idと評価額、参照した構成IDを付ける。FXの未決済分は各側のS・F・S₀と価格検証差、先物の最終清算前は調整後理論価格・枚数・乗数・価格差による金額を表示する。決済済みFXの照会不要なレート、FINAL後の理論価格はnull。単位失敗時は分母もnull、途中値を出さない。
+
+単位別の結果・基準額・評価額・計算に使った分母は丸め前のJSON数値。definition_idとitem_idから定義の十進文字列・表示幅・分母単位を参照できる。R-Cで成功する1Yの明細抜粋は次の通り。方向の順は基準、SCENARIO又はUP、DOWN。複数原因はこの順、同じ方向なら操作順、原因コード、対象キーの順に並べ、先頭の失敗を代表にする。
+
+```json
+{
+  "item_id":"OIS_1Y","result_ccy":"JPY","bucket":"1Y","unit":"JPY/bp","status":"SUCCESS",
+  "base_value":1020000,"valuations":[
+    {"direction":"UP","risk_market_id":"00000000-0000-4000-8000-000000000075","value":1016250},
+    {"direction":"DOWN","risk_market_id":"00000000-0000-4000-8000-000000000076","value":1035000}
+  ],"denominator":12000,"value":-1.5625,"diagnostic":null
+}
+```
+
+報告明細はunit_idとitem_id、基準・方向ごとの換算合計と寄与（原通貨、額、ZERO／IDENTITY／MARKET_SPOT、相場、向き、受渡日、使用市場）、分母、unit、valueを含む。換算不能はvalue=nullと方向・不足ペアを返す。シナリオの集計キーscenario_item_idはitem_idと同じ。報告通貨を選ばなければ報告行と両件数は空・0のまま。
+
+getScenarioResults・getSensitivityResultsのmarkets[]は確定試行の市場を1件ずつ、BASE、項目、方向順に返す。基準市場IDと試行内IDを区別し、操作順、変更前後の正規化値・単位・採用版、構成ごとの流用元／再計算ID、検証結果、失敗理由を示す。失敗単位からも原因を追える。公開する評価額は成功単位だけで、失敗方向の途中ノードや片側だけ成功した評価額はgetAttemptDiagnosticsで照会する。NO_RESULTのmarketsは空。
