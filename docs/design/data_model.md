@@ -323,7 +323,7 @@ FRA移行後の次の未使用番号で追加する。001〜007と先行商品�
 
 設定公開時に発行体が参照版にあり、親が同じ設定の担保曲線であることを検査する。ISSUER_Z自体の構築に必要なFixingは0件。子の構築には同一市場で採用する親が必要で、同時構築では親を先に作る。子には親のartifact_id・origin・end_date、採用Zのquote_version_id・annual_spread（年率小数）を保存する。QAは満期の両係数の比からZを逆算して入力とbpで照合する。入力差替え・削除時には変更銘柄を使う構成から子孫まで、当該下書きの採用とQAを無効にする。Zだけの変更なら親を流用する。OISの変更では両構成を再構築し、新Zの親IDと市場が採用したJPY_DISCOUNTのIDが一致して初めてロックできる。
 
-発行体の正本は構築物を生成した公開BUILDの `rules.components.ISSUER_Z.issuer_key`、通貨・担保は同じrulesのcf_ccy・collateral_ccy、信用規約は型ISSUER_Zに対応するZ_SPREAD。評価とDB検査は固定市場のmarket_componentからartifact→build→生成元market.build_setting_id→settingをたどり、この組と親IDを照合する。別の市場で生成した構築物の流用時も同じ経路を使う。既存の割引債用BUILDの発行体は従来どおりrules.issuer_keyから得る。
+発行体の正本は構築物を生成した公開BUILDの `rules.components.ISSUER_Z.issuer_key`、単一通貨BUILDの通貨・担保は同じrules直下のcf_ccy・collateral_ccy、信用規約は型ISSUER_Zに対応するZ_SPREAD。評価とDB検査は固定市場のmarket_componentからartifact→build→生成元market.build_setting_id→settingをたどり、この組と親IDを照合する。別の市場で生成した構築物の流用時も同じ経路を使う。既存の割引債用BUILDの発行体は従来どおりrules.issuer_keyから得る。 PL_MULTI_CSAは通貨・担保もcomponents.ISSUER_Zから読む。単一親列の市場ではparent_artifact_id、JPY_CARRY・PL_MULTI_CSAではartifact_dependencyのrole=DISCOUNTの唯一の親を、その固定市場のparent_componentの採用IDと照合する。割引債もこの形式別の対応を使う。
 
 | 保存先 | キー・列・検査 |
 |---|---|
@@ -331,10 +331,10 @@ FRA移行後の次の未使用番号で追加する。001〜007と先行商品�
 | 合意対価 | 種別AMOUNT/DIRTY_PRICE/CLEAN_PRICEに対し、確定時は順に金額のみ、Dirtyのみ、Cleanと合意済み経過利息のみを非NULLとする。0の合意経過も値として保持。種別・全必須列の非NULLと正の換算後代金を検査し、原値から十進数で再計算した値が親のpurchase_amountと一致することを要求する。 |
 | `fixed_bond_period, payment` | 期間PKは（取引版ID, period_no）。未調整・調整後の両境界、支払日、保有者側クーポン額は必須。期間番号は1から連番、調整後の始期<終期=支払日、隣接境界が一致する。期間の取引版IDはfixed_bond_termsへのFK。支払は既存PK（取引版ID,event_key,payment_no）を使う。固定債のBUY_SETTLEは常に1件、REDEEMは帰属する場合に1件で各payment_no=1。BOND_COUPONは帰属する期ごとに作り、初版のpayment_noは元の期番号とする。固定債のpayment.leg,period_noは両方NULLとして既存IRS期間FKを保つ。利息行の対応は新しいpayment.bond_period_noと（取引版ID,bond_period_no）→fixed_bond_periodの複合FKで保証し、版・期間ごとに利息支払を高々1行とする。 |
 | 確定と不変性 | paymentの行CHECKはBOND_COUPONだけbond_period_no必須、それ以外はNULL。親商品を照合し、固定債で許すイベントをBUY_SETTLE・BOND_COUPON・REDEEMに限定し、BOND_COUPONを他商品に書き込む操作も拒否する。親の商品を変更するときも既存支払を照合する。各支払のunadjusted_dateは順に入力受渡日・該当期のunadjusted_end・coupon_schedule.endと一致させる。親を挿入・更新してCOMMITTED／SUPERSEDEDにするとき、必須列、参照版から再計算した全期間と調整受渡日、支払キー・日付・符号付き金額・通貨の集合を完全一致で照合する。元利金はP>sだけ、対価は必ず1件、固定債の全支払は既知金額。子行の挿入・更新・削除時は親版をロックしてDRAFTであることを検査し、確定・旧版化と競合する後書きを防ぐ。 |
-| `unit_result, pv_cf` | 価格は既存の同一試行・取引・結果通貨のsettlement_date, clean, dirty, accruedに保存する。固定債用に価格算定で採用した発行体構築物を指す price_discount_artifact_id（nullable FK→artifact）を追加。固定債の成功時は価格日=tで3値は有限・必須、残存元利金が価格にあれば当該IDも必須、償還済みはNULLで3値0。CFは残存する取引帰属行だけを契約支払に結び、同じ取引版・支払日・金額を要求する。利息・償還は指定発行体の採用構築物、対価は同じ固定市場の基準構築物に照合し、正の有限な係数を保存する。pv_cfには行CHECK `discount_factor > 0` を加える。unit_resultの書込み時に取引版の商品を引き、割引債・IRS・FRAはprice_discount_artifact_id IS NULL、固定債と後続の変動利付債の非NULL値は上記の市場・発行体・通貨・担保・親IDと照合する。固定債にはCF観測・経過観測を作らない。 |
+| `unit_result, pv_cf` | 価格は既存の同一試行・取引・結果通貨のsettlement_date, clean, dirty, accruedに保存する。固定債用に価格算定で採用した発行体構築物を指す price_discount_artifact_id（nullable FK→artifact）を追加。合意解約前の固定債の成功時は価格日=tで3値は有限・必須、残存元利金が価格にあれば当該IDも必須、償還済みはNULLで3値0。CFは残存する取引帰属行だけを契約支払に結び、同じ取引版・支払日・金額を要求する。利息・償還は指定発行体の採用構築物、対価は同じ固定市場の基準構築物に照合し、正の有限な係数を保存する。pv_cfには行CHECK `discount_factor > 0` を加える。unit_resultの書込み時に取引版の商品を引き、割引債・IRS・FRAはprice_discount_artifact_id IS NULL、固定債と後続の変動利付債の非NULL値は上記の市場・発行体・通貨・担保・親IDと照合する。固定債にはCF観測・経過観測を作らない。 |
 | 試行終端 | 評価runの終端更新前に、完了・一部失敗ではNEW.published_attempt_id、FAILED／ALL_UNITS_FAILEDでは非NULLを要求したOLD.current_attempt_idを対象試行とする。evaluation.context_idからcontext_memberを起点に、固定債の全対象について同一ジョブ・対象試行・取引・版・結果通貨に一致するunit_resultが各1行あることを検査する。欠落・対象外行・不整合は終端更新を拒否する。成功なら上記の価格1組・契約から求めた残存CF集合、失敗ならpvと価格列・価格構築物はNULL、正式CF0件が必要。価格のみに寄与する期間は保存済みの取引版・価格日・価格構築物から照会できる。旧試行の価格やCFは充足判定から除く。 |
 
-**契約額の再計算**　プレビュー、直接コミット、DBの確定トリガーは同じ十進規約を使う。利息の積 N×K×日数を正確に求め、その絶対値÷360を既約分数にする。分母の素因数が2と5だけなら有限小数を正確に保存する。それ以外は商の先頭の非ゼロ桁から34桁を残す位置に合わせ、整数の商qと余りr、正の除数bを求める。2r>b、又は2r=bかつqが奇数のときだけqを1増やし、小数点と符号を戻す。DBでも整数の除算・剰余で比較する。PostgreSQLのnumericの通常除算・roundによる桁数決定は使わない。合意対価の和・積と100による十進2桁シフトは正確に行う。不要な末尾ゼロを除いても積・計算結果がnumeric保存範囲外なら、プレビュー／直接コミットは利息で422 `terms.coupon_rate`、対価で422 `terms.consideration`。DB直書きで同じ不整合を確定しようとした場合もトランザクションを拒否する。
+**契約額の再計算**　プレビュー、直接コミット、DBの確定トリガーは同じ十進規約を使う。登録参照版のcoupon_rules[rule_key].day_countでYをACT/360なら360、ACT/365Fなら365とし、未知の規約を拒否する。旧JPY_BONDのSYN-360-P0は引き続き360とする。利息の積 N×K×日数を正確に求め、その絶対値÷Yを既約分数にする。分母の素因数が2と5だけなら有限小数を正確に保存する。それ以外は商の先頭の非ゼロ桁から34桁を残す位置に合わせ、整数の商qと余りr、正の除数bを求める。2r>b、又は2r=bかつqが奇数のときだけqを1増やし、小数点と符号を戻す。DBでも整数の除算・剰余で比較する。PostgreSQLのnumericの通常除算・roundによる桁数決定は使わない。合意対価の和・積と100による十進2桁シフトは正確に行う。不要な末尾ゼロを除いても積・計算結果がnumeric保存範囲外なら、プレビュー／直接コミットは利息で422 `terms.coupon_rate`、対価で422 `terms.consideration`。DB直書きで同じ不整合を確定しようとした場合もトランザクションを拒否する。
 
 段階1の割引債の結果・入力には固定債専用列を要求しない。旧ダンプで割引債・IRS・FRAの元条件を、新ダンプでは固定債の原入力形式・期間・割引根拠・価格を復元して照合する。[実PostgreSQLの受入](acceptance.md#固定利付債の実装と検算)
 
@@ -368,7 +368,7 @@ ACCRUEDは評価日tを含む当期（A<t<B）の契約観測oのうち `o.appli
 | FX取引・結果 | 取引版にA,B,N,K、受払方向、契約受渡日、担保通貨。条件コミットで同日・異通貨の受払2件を一括登録。正式結果キー（ジョブ,取引,原通貨）は2行、カバレッジは取引で1件。FXの理論評価明細は同じ試行・取引につき1件で、両脚結果・理論PVとその通貨を参照。残存時には取引CSAのwとTの各曲線版・係数・S₀・Fも保存。決済後はゼロ2通貨・価格根拠の辺0件。子明細は（試行,取引,辺の順番）で一意。原ペア・反転有無、市場内の採用判断とクォート版、原値とvᵢ・共通日w、両通貨のUSDハブ版とvᵢ・wの係数、辺の当日価値と共通日レートを保存する。指定市場の採用判断から取込ID・原行番号まで結ぶ。報告換算は既存の別結果に保存する |
 | 清算価格と先物契約 | 取引版は仕様版と限月、売買・枚数、約定価格と日を参照。清算クォートの業務キーに（系列・限月、清算営業日、日次／最終）を含める。VMの終値はH前はDAILY、HはFINALの採用版1件。清算価格に限り過去日も含め `clearing_date <= market_date`、全入力で `observed_at <= observation_cutoff` とし、下書き作成・差替え時に検証する。市場内では業務キーごとに判断IDとクォート版IDを1組固定する。最新市場のソートに使う最終採用観測時点は、過去日を含む全採用版の `max(observed_at)`。日次価格と最終価格は価格ポイントとして十進保存する |
 | VM決済明細版 | 取引ごとの版に `statement_id, version_no, previous_statement_id, coverage_through, recorded_at, source`。約定から対象日までの**累計の決済履歴が完全**という入力で、各行は `receipt_key, clearing_date, paid_on, amount, ccy`。同版で受払IDを一意とし、対象取引・日次VMに結ぶ。未決済なら受払行がなくても対象日までの確認版を登録する。部分決済は同じVMへの異なる受払ID。新版には履歴を引き継ぎ、誤記の訂正は同じ受払IDを継承する。実際の返金は別の受払IDを付け、`reverses_receipt_key` で同じ版・清算日の逆符号の元受払を参照する。有限・非ゼロの十進額は入金が正、出金が負。取引所の清算営業日かつ約定日≦清算日≦H、清算日≦決済日≦確認対象日。取引親ロック下で前版を照合し、確認対象日は初版で約定日以降、新版で前版以上、版番号は取引内で単調増加とする。版・全行・サーバー記録時刻・操作受付・監査を一括保存する |
-| 先物の条件・結果 | 条件側の各取引に、解決した決済明細版とロック市場上の清算価格版列を固定。`recorded_at <= trade_record_cutoff` の版から `(recorded_at DESC, version_no DESC)` の先頭1件を選ぶ。その版に対して `coverage_through >= t` を検査する。例外は `t > H` で `coverage_through >= H`、Hまでの公式価格列とFINALが揃い、確認対象日までに最終全額決済済みの場合。残高計算では決済日がtより後の行を除く。版なし・確認期間不足で旧版には戻らない。日次VMは（取引,清算日）で1件、基準・当日価格の版、符号付き枚数・乗数・発生額を持つ。期間CFには受払ID・決済日・額を使う。既存のイベントキーには合成した安定キー（例 `VM_RECEIPT/VM-0616`、payment_no=1）を割り当て、同じ取引で同じ入出金を再度集計しない。評価日に未決済のVMは残高明細に保存し、将来の決済日を仮定した契約CFを要求しない。評価試行に未決済残高と、Q・モデル・a,σ・時間・未調整金利・調整量・理論価格を保存。訂正で連続2日のVMが変わる場合も同じ固定価格列から再計算し、既に支払った額は決済明細版から読む |
+| 先物の条件・結果 | 条件側の各取引に、解決した決済明細版とロック市場上の清算価格版列を固定。`recorded_at <= trade_record_cutoff` の版から `(recorded_at DESC, version_no DESC)` の先頭1件を選ぶ。その版に対して `coverage_through >= t` を検査する。例外は `t > H` で `coverage_through >= H`、Hまでの公式価格列とFINALが揃い、確認対象日までに最終全額決済済みの場合。残高計算では決済日がtより後の行を除く。版なし・確認期間不足で旧版には戻らない。日次VMは（取引,清算日）で1件、基準・当日価格の版、符号付き枚数・乗数・発生額を持つ。期間CFには受払ID・決済日・額を使う。既存のイベントキーには `VM:` にreceipt_keyの全文を連結した安定キー（例 `VM:VM-0616-A`、payment_no=1）を割り当て、同じ取引で同じ入出金を再度集計しない。評価日に未決済のVMは残高明細に保存し、将来の決済日を仮定した契約CFを要求しない。評価試行に未決済残高と、Q・モデル・a,σ・時間・未調整金利・調整量・理論価格を保存。訂正で連続2日のVMが変わる場合も同じ固定価格列から再計算し、既に支払った額は決済明細版から読む |
 
 段階1の `artifact` の単一親・単一クォート・2種限定CHECKは、役割別の依存表と入力表へ移行する。旧D1/Z1を元の親・クォートで埋め、複数入力や直接クォートを持たない導出式も保存可能にする。旧ジョブのID・旧列を読む評価版との互換を保ち、旧ダンプからの98万円再現と、新市場の第三通貨曲線から全親・CSVの逆引きを復元試験で照合する。生成試行のロジック・設定・採用入力・依存が一致する構築物だけを複製先で流用する。FXの2行および先物の残高・理論明細の公開は既存の試行リース・終端トランザクションに従う。[市場・商品規約](valuation.md#マルチcsa割引とfxフォワード)
 
@@ -458,10 +458,10 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 
 **DBによる試行の書込みと公開。**
 
-1. 固定context_memberの取引版にFX_FORWARD又はSTIR_FUTUREを含む評価ジョブ、PV_WHAT_IF、又は報告通貨指定かつ報告通貨と異なる原通貨を1つ以上含む通常PVを対象とする（後者はunit_currencyで判定する）。対象ジョブでは、unit_result・pv_cf、pv_observation・pv_fra_observation・pv_floating_bond_observationと、FX価格・辺・報告・寄与、先物評価明細・日次行・決済根拠の各試行行にBEFORE INSERTトリガを置く。親runをSELECT FOR UPDATEしてから、RUNNING、published_attempt_id IS NULL、current_attempt_id=行のattempt_id（非NULL）、lease_until IS NOT NULLかつlease_until ≥ clock_timestamp()を検査する。対象外の取引・版・通貨は拒否する。これらの行のUPDATE／DELETEをDBで拒否する。これ以外の通常PVは既存経路を使用する。
+1. 合意解約条件を持つ通常PV、固定context_memberの取引版にFX_FORWARD又はSTIR_FUTUREを含む評価ジョブ、PV_WHAT_IF、又は報告通貨指定かつ報告通貨と異なる原通貨を1つ以上含む通常PVを対象とする（後者はunit_currencyで判定する）。対象ジョブでは、unit_result・pv_cf・解約精算の試行明細、pv_observation・pv_fra_observation・pv_floating_bond_observationと、FX価格・辺・報告・寄与、先物評価明細・日次行・決済根拠の各試行行にBEFORE INSERTトリガを置く。親runをSELECT FOR UPDATEしてから、RUNNING、published_attempt_id IS NULL、current_attempt_id=行のattempt_id（非NULL）、lease_until IS NOT NULLかつlease_until ≥ clock_timestamp()を検査する。対象外の取引・版・通貨は拒否する。これらの行のUPDATE／DELETEをDBで拒否する。これ以外の通常PVは既存経路を使用する。
 2. 計算結果又は単位診断を確定する終端（COMPLETED、COMPLETED_WITH_ERRORS、FAILEDかつALL_UNITS_FAILED）へのrunのBEFORE UPDATEでは、ロック取得後のOLDから同じ状態・現行試行・期限条件を再検査する。完了2状態はNEW.published_attempt_id、上記1の対象ジョブの全失敗はワーカーが終端UPDATEで明示したNEW.failed_attempt_idが、非NULLのOLD.current_attempt_idと一致することを要求する。これで新旧両試行の件数が同じ全失敗でも、旧試行からの更新を拒否できる。全失敗時はNEW.published_attempt_id IS NULL。上記1の対象外の旧単一通貨通常PVで旧実行物が全失敗時にfailed_attempt_idを指定しない場合だけ、DBが親ロック下のOLD.current_attempt_idで補う。回収による再待機・基盤障害・取消には既存の状態遷移を適用する。
 3. その試行の実際の（取引,条件版,原通貨）とコンテキストから求めた集合を双方向に比較する。同じFX取引に成功・失敗を混在させない。残存成功は有限PV 2行・契約に一致するCF各1行・価格明細1件・経路全辺。決済済み成功はゼロ2行・CFと辺0・SETTLED明細1件。価格明細・報告寄与の親PVは全て同じ試行の成功行（pv IS NOT NULL）でなければ公開を拒否する。失敗取引は同じ診断で両通貨額NULL、CF・価格・報告行は各0。
-4. context.report_ccy IS NULLなら当該試行のreport_resultと子は0件。指定時は成功したFX取引に物理親1件・BASE→QUOTEの2寄与、単一通貨の非ゼロ異通貨取引に物理親1件・1寄与を要求する。通常PV・同日・前進に共通で、換算だけが失敗した取引もこの件数に含める。単一通貨でZERO／IDENTITYのときは物理親・寄与0件とし、公開済みunit_resultから1寄与を返す。原通貨失敗は報告行0件。試行・指定通貨・取引版・原通貨・方式と根拠の完全一致を照合する。取引ごとに数えた対象数=S+F>0、成功数S・失敗数FとNEWの3件数が完全一致し、F=0ならCOMPLETED、S>0かつF>0ならCOMPLETED_WITH_ERRORS、S=0ならALL_UNITS_FAILEDを要求する。
+4. context.report_ccy IS NULLなら当該試行のreport_resultと子は0件。指定時は成功したFX取引に物理親1件・BASE→QUOTEの2寄与、異通貨精算を持つ解約版に物理親1件・期待通貨ごとに1寄与（下記の解約時規約を優先）、その他の単一通貨の非ゼロ異通貨取引に物理親1件・1寄与を要求する。通常PV・同日・前進に共通で、換算だけが失敗した取引もこの件数に含める。単一通貨でZERO／IDENTITYのときは物理親・寄与0件とし、公開済みunit_resultから1寄与を返す。原通貨失敗は報告行0件。試行・指定通貨・取引版・原通貨・方式と根拠の完全一致を照合する。取引ごとに数えた対象数=S+F>0、成功数S・失敗数FとNEWの3件数が完全一致し、F=0ならCOMPLETED、S>0かつF>0ならCOMPLETED_WITH_ERRORS、S=0ならALL_UNITS_FAILEDを要求する。
 5. 終端トリガが同じトランザクションで失敗単位ごとのjob_unit_errorを確定し、attempt_idは部分失敗のpublished_attempt_id又は全失敗のfailed_attempt_idと一致させる。旧版ワーカーのrun終端更新でも同じ転記を行う。確定診断と固定された対象・通貨の表への直接書込みをアプリに許さず、移行後の生成は該当DBトリガに限る。終端済みrunの公開・確定診断の参照先を後から変更できない。検査不合格は終端更新・診断転記を一括で取り消す。
 
 復元試験では、旧単一通貨ジョブと新しいFXジョブを同じ復元先で照会する。2通貨の契約受払から価格用曲線、相場の原行、生成試行へ逆引きし、複製した市場で流用中の曲線も元の生成IDを返す。元条件再実行は同じ契約版・市場・Fixing集合・R3・設定・評価版を使用する。[APIと状態別明細](execution_api.md#現物受渡fxの登録と評価)
@@ -487,8 +487,8 @@ B3の現行qa_idには、市場形式がB3のときにqa_id、それ以外はNUL
 | artifact_parameter | PK(artifact_id,parameter_name)。EUR_HW1Fのa／sigma各1行。quote_key、unit、正規化値value（有限numeric NOT NULL）を持ち、(artifact_id,quote_key)はartifact_inputへのFK。aはEUR-HW-A・1/year・value>0、sigmaはEUR-HW-SIGMA・rate/sqrt_year・value≥0。生成試行と採用判断はartifact_input→build_inputからたどる。未封印のモデル構築物だけが行を追加でき、封印時に名前の集合と採用版の正規化値の一致を検査する。封印後の追記および行の更新・削除を拒否する。 |
 | vm_statement | statement_idがPK、(trade_id,version_no)と(trade_id,statement_id)が一意。前版へは(trade_id,previous_statement_id)から同表(trade_id,statement_id)への自己FK。`UNIQUE(trade_id) WHERE previous_statement_id IS NULL` と `UNIQUE(trade_id,previous_statement_id) WHERE previous_statement_id IS NOT NULL` の部分一意索引で起点と後続の分岐を防ぐ。登録時に有効な確定取引版を(trade_id,trade_version_id)で参照する。 |
 | vm_receipt | PK(statement_id,receipt_key)、UNIQUE(statement_id,clearing_date,receipt_key)。返金は(statement_id,clearing_date,reverses_receipt_key)から後者への自己FK（DEFERRABLE INITIALLY DEFERRED）。元行のキーは通常受払でNULL。返金行を元行より先に送れる。 |
-| 条件の先物入力 | context_memberの(context_id,trade_id,trade_version_id)から、同一取引の決済版と契約仕様に結ぶ。日付別の子は清算日で一意、(market_id,quote_key,decision_id,quote_version_id)で固定市場のmarket_quoteを参照し、仕様・限月・日・種別を照合する。H前は同市場のmarket_componentへ構成キー・IDを含むFKで予測とモデルを結ぶ。H以降は両IDがNULL。通常確認時に営業日から求めた期待日付・種別の集合との完全一致を検査し、その条件・子を一括で固定する。 |
-| 先物評価明細・日次行・決済根拠 | 成功時の親を(job_id,attempt_id,trade_id,trade_version_id,result_ccy)で同試行のEURのunit_resultに結ぶ。日次行の親内PKはclearing_date、各決済根拠は固定statement_id・receipt_keyを参照し日付を照合する。終端時に固定価格列の各日・比較元・発生額、決済日≤評価日の受払集合と符号付き合計、未決済額、親PVの一致を検査する。H前は理論明細とQ・モデル版、H以降はFINAL版が必須。決済額はこの台帳に保持し、pv_cfは0件。再実行も同じ原行・生成試行・決済版を参照する。 |
+| 条件の先物入力 | context_memberの(context_id,trade_id,trade_version_id)から、同一取引の決済版と契約仕様に結ぶ。実装単位6の改訂対応版では親のtrade_version_idは評価時点の条件版とし、日付別の子に清算締め時刻・記録版・清算時の条件版・符号付き枚数を固定する。日付別の子は清算日で一意、(market_id,quote_key,decision_id,quote_version_id)で固定市場のmarket_quoteを参照し、仕様・限月・日・種別を照合する。H前は同市場のmarket_componentへ構成キー・IDを含むFKで予測とモデルを結ぶ。H以降は両IDがNULL。通常確認時に営業日から求めた期待日付・種別の集合との完全一致を検査し、その条件・子を一括で固定する。 |
+| 先物評価明細・日次行・決済根拠 | 成功時の親を(job_id,attempt_id,trade_id,trade_version_id,result_ccy)で同試行のEURのunit_resultに結ぶ。日次行の親内PKはclearing_date。改訂対応版は各日の条件版・枚数を固定入力と照合し、各決済根拠は固定statement_id・receipt_keyを参照し日付を照合する。終端時に固定価格列の各日・比較元・発生額、決済日≤評価日の受払集合と符号付き合計、未決済額、親PVの一致を検査する。H前は理論明細とQ・モデル版、H以降はFINAL版が必須。決済額はこの台帳に保持し、pv_cfは0件。再実行も同じ原行・生成試行・決済版を参照する。 |
 
 **決済明細の登録と条件確認の排他**
 
@@ -605,7 +605,11 @@ PL-Dの04-17→18の例ではBASEが精算条件V2・PV 980,000、COMPAREもV2�
 
 操作ID、親、下書きの順に直列化し、保存済みの前版IDとdraft_tokenを再検査する。旧版のSUPERSEDED化、新版、日程、受払、監査と受付を同時確定する。直接の確定や子の追記でも確定済み版の内容変更・異なる取引の参照・キー重複・日程との不一致をDBで拒否する。後日の改訂は既に固定した版を変更しない。
 
-合意解約後の通常PVでも残存額と未決済の精算金だけを使う。先行単位で定めた未解約商品の期待CF集合・本体価格の検査は、終了日到来後は解約の子から求めた残存集合・合意精算の検査に切り替える。精算CFにはpaymentを参照するpv_cfとは別に、同一試行・取引の通貨行とtermination_paymentへ複合FKを持つ明細を設ける。異通貨精算なら期待通貨にその通貨を加える。解約条件を含む新規評価にはDAILY_PL対応版を要求し、旧条件は旧版のまま再実行できる。
+合意解約後の通常PVでも残存額と未決済の精算金だけを使う。先行単位で定めた未解約商品の期待CF集合・本体価格の検査は、終了日到来後は解約の子から求めた残存集合・合意精算の検査に切り替える。精算CFにはpaymentを参照するpv_cfとは別に、同一試行・取引の通貨行とtermination_paymentへ複合FKを持つ明細を設ける。解約条件を含む新規評価にはDAILY_PL対応版を要求し、旧条件は旧版のまま再実行できる。
+
+- 終了後の債券はunit_resultの価格関連列をすべてNULLにし、価格用の元利金・経過観測を要求しない。確定残存額は解約版と同じ取引の元キー・条件版、符号付きnumeric額、必要な全実績版へのFKを持つ。残存CFは解約版のpaymentに結び、変動額では解約の子から確定額と実績版を引く。通常の再計算用観測子は作らず、終端で解約の子との完全一致を検査する。変動額は[契約額の再計算](#固定利付債の条件期間と価格の保存)と同じ整数演算で契約式の最終有理数を検証する。丸め前の中間結果をfloatに変換しない。
+- 通常PVのunit_currencyは元の商品順（単一はCF通貨、FXはBASE、QUOTE）に、未登録の精算通貨だけを末尾追加し、支払後も同じ順で0を持つ。解約時は元のFX両脚等の通常の商品明細検査も残存集合の検査に切り替える。複数通貨なら全通貨を同じ試行で検査し、原通貨失敗はseq=1を代表にする。報告指定かつ原通貨成功なら物理report_result 1行、寄与はseq順に各1行でZERO／IDENTITYも含む。単一通貨なら従来の省略規約。PLはこれと別に両側と期間の通貨の和集合で扱う。
+- 枚数改訂の先物も新規通常PVにDAILY_PL対応版を要求する。通常PVと実損益の清算日別の子は(取引,記録版,valid_range,条件版)で同じtrade_effective_sliceの一意キーへ結び、締め時刻の包含、枚数・方向を検査する。仮想の基準後は基準版を参照し、比較記録版の区間は帰属検査用に別途持つ。旧条件の日別列は未設定のまま旧単一版を使い、元条件再実行・What-ifは元の方式と清算履歴を引き継ぐ。
 
 次は実損益の契約受払候補を取るSQL。時刻列と範囲はtimestamptz基準。経済キーごとの状態は比較取引基準時点で一意となる。計上日の絞込み後に、同じrecord_version_idの日程で[帰属判定](valuation.md#取引改訂と日次plの解決順)を行う。VMは別途決済明細から取る。
 
@@ -625,19 +629,35 @@ WHERE h.valid_range @> CAST(:compare_trade_as_of AS timestamptz)
   AND h.payment_date > :d0 AND h.payment_date <= :d1
 ```
 
-**PL_MULTI_CSAの市場形式。** [PL-E・H](acceptance.md#日次plの実装と検算)のBUILDは9本の通貨別構成にUSDのISSUER_Zを加えた10構成を必須とする。採用・構築試行・構築物・QAの各形式を一致させる。Zのannual_spread・入力・親・ノードの制約はJPY_CARRYのISSUER_ZをUSD-PL-ZとD_USD_USDに読み替える。封印時は入力17件、10構成、QAのキー集合116件と照合する。B3と同じ市場親ロック、形式別の現行qa_idの複合FKと遷移検査を適用する。旧B3とJPY_CARRYの必須集合は変えない。
+**PL_MULTI_CSAの市場形式。** [PL-E・H](acceptance.md#日次plの実装と検算)のBUILDは9本の通貨別構成にUSDのISSUER_Zを加えた10構成を必須とする。採用・構築試行・構築物・QAの各形式を一致させる。Zのannual_spread・入力・親・ノードの制約はJPY_CARRYのISSUER_ZをUSD-PL-ZとD_USD_USDに読み替える。封印時は入力17件、10構成、QAのキー集合116件と照合する。B3と同じ市場親ロック、形式別の現行qa_idの複合FKと遷移検査を適用する。旧B3とJPY_CARRYの必須集合は変えない。 rules.market_formatはPL_MULTI_CSA、scopeはPL_FX。B3の9構成と比較日・QA規則に次のrules.components.ISSUER_Zを追加し、rules.unitsにUSD-PL-Zのbpを追加する。公開時に発行体、親の通貨対とキー、単位、3通貨の暦を照合する。artifactの単一入力・親・終端係数列はNULL、Zの入力と親はartifact_inputとartifact_dependencyから辿る。QAのcheck_noは1〜115をB3と同順、116をWでのZのREPRICEとし、封印時とロック時に検査する。
 
-**PLの確認トランザクション。** 反復可能読取で両側と期間を解決する。物理contextの目的にPLを加え、基準側の必須列と共通版を持たせる。PLは独立の構成員表を使い、context_member・pv_what_ifの挿入を禁止する。旧PVの物理表をBASEとして読む経路を変えない。
+```json
+{"type":"ISSUER_Z","cf_ccy":"USD","collateral_ccy":"USD","issuer_key":"SYN-ISSUER","parent_component":"D_USD_USD","quotes":{"USD-PL-Z":{}}}
+```
+
+DAILY_PL_FXの参照規則はMULTI_CSAのcalendarsを継承し、issuersにSYN-ISSUER、payment_rulesにMODIFIED_FOLLOWING、currency_calendarsにUSD→SYN-USD、EUR→SYN-EUR、JPY→SYN-JPYを登録する。coupon_rulesのSYN-365-P0はUSD、calendar=SYN-USD、day_count=ACT/365F、Modified Following、遅延0。参照公開時に通貨ごとの暦と規約の一致を検査する。割引債の登録・DB確定は `calendars[currency_calendars[cf_ccy]]` で受渡・償還を調整する。旧単一暦の参照版だけは従来のcalendarを使う。
+
+**ポートフォリオ版。** setting.kindのCHECKにPORTFOLIOを加え、この種別はref_id必須、状態はDRAFT→PUBLISHED→DEPRECATED又はDRAFT→DISCARDEDとする。他種別の状態制約は維持する。frozen_settingはPORTFOLIOに限り公開版のstateだけを利用終了へ更新できるよう変更し、終了・破棄後の更新と削除を禁止する。変更理由は版のreasonを上書きせず監査に残す。公開時は[抽出条件の契約](execution_api.md#取引改訂と日次plの入出力)を検査する。
+
+settingにUNIQUE(setting_id,kind,ref_id)を設ける。pl_contextは親contextのUNIQUE(context_id,ref_id)への複合FKで同じref_idを保持し、(portfolio_version_id,portfolio_kind,ref_id)からsetting(setting_id,kind,ref_id)を複合FKで参照する。版指定時のみIDと種別がともに非NULLかつ種別PORTFOLIO、それ以外は両方NULLとする。封印時に公開状態とrulesの写し、抽出結果を照合する。確認済み条件は後日の利用終了でも起動・再実行できる。
+
+**PLの確認トランザクション。** 既存のwriteと通常PVに合わせてREAD COMMITTEDで次を順に行う。
+
+1. X-Operation-Idのpg_advisory_xact_lockを取得する。**次のSQL文**でoperation_receiptを読み、既存なら同じハッシュに保存済み応答、異なるハッシュに409を返す。待機前のスナップショットをこの照会に持ち越さない。途中で分離レベルを変更しない。
+2. 新規要求だけ `LOCK TABLE trade_version, market, worker_runtime, setting, reference_set, fixing_version, vm_statement IN SHARE MODE` をこの順で実行し、全ロック取得後に解決時刻を1度取得する。以後その時刻で両側・期間の入力とワーカーの生存を判定し、コミットまでロックを保持する。日程や受払等の子は親と一括確定した不変行だけを参照する。
+3. 条件・監査・操作受付を同一トランザクションで保存する。失敗時は全体をロールバックする。並行再送は先行処理が確定した場合にその応答を、失敗した場合に初回と同じ手順を使う。他の制約違反を再送成功として扱わない。
+
+物理contextの目的にPLを加え、基準側の必須列と共通版を持たせる。PLは独立の構成員表を使い、context_member・pv_what_ifの挿入を禁止する。旧PVの物理表をBASEとして読む経路を変えない。
 
 | 保存先 | PK・FKと封印時の検査 |
 |---|---|
 | pl_context・context_side | pl_contextのPK/FKはcontext_id。ACTUAL／HYPOTHETICAL、範囲・公開版と展開条件、period_cf_fx、eval_logic_idと封印済みのDAILY_PL能力を固定する。context_sideは(context_id,side)で2行。BASEは親の全時点・集合・市場と一致。d0<d1。仮想は取引基準時点・取引集合を継承し、比較記録締切は独立。各市場と参照版・設定、側ごとのFixing集合と締切を照合する |
-| pl_trade_set・pl_member | 条件内の取引集合ヘッダを空でも作る。構成員PK(context_id,trade_set_id,trade_id)から同一取引の記録版・条件版、解決区間と担保を参照する。仮想では同一集合、実損益は別集合。各側の先物は別に決済版、公式価格の採用版、清算日ごとの条件版を保持する。VM帰属検査の区間・欠落・候補明細・照合結果は比較側の証跡として保存する |
+| pl_trade_set・pl_member | 条件内の取引集合ヘッダを空でも作る。構成員PK(context_id,trade_set_id,trade_id)から同一取引の記録版・条件版、解決区間と担保を参照する。仮想では同一集合、実損益は別集合。各側の先物は別に決済版、公式価格の採用版、清算日ごとの条件版を保持する。VM帰属検査の両端B・E、仕様の帰属判定時刻、交差する全区間・欠落・候補明細・照合結果、期間だけの先物では最終帰属日Lを比較側の証跡として保存する |
 | pl_target・pl_target_currency | (context_id,trade_id)とその子の通貨。両側・期間の和集合、理由集合、必要通貨と双方向の集合差が空、取引1件以上。入出金の有無が不明な期間保有先物は、該当する帰属区間と明細不足の証跡を要求し、PERIOD・清算通貨を持たせる。各側の参照は構成員がある場合だけ同じ集合の版に結ぶ。側の一方又は両方が空でもよい |
-| context_payment | 同じ対象取引に結び、契約なら採用履歴の記録版・経済キー・区間、帰属条件版と元の受払を照合。VMならevent_keyに予約接頭辞 `VM:` とreceipt_keyの全文、番号1を用い、(取引,決済版)からvm_statement、(決済版,receipt_key)からvm_receiptへのFKを検査。各行の通貨は対象通貨に限る。期間の実績は比較側の集合に含め、必要キーごとに使用版又は不足と全用途を残す。警告・未解決でも対象と出所を消さない |
-| pl_fx_input | 報告指定時、側×通貨又は期間受払ごとに換算先と入力候補を保持する。途中日は(context_id,scope,market_date)で選択結果を共有する。使用可能な同一参照版の市場から、日付・両締切条件・順位を検査して1版又は不足を保存する。比較日換算とd1の受払は比較市場へ複合FK。未知額には経路又は欠落を先に固定し、厳密なゼロと確定したら換算を省く。既知のゼロ・同通貨・報告指定なしは追加市場不要 |
+| context_payment | 同じ対象取引に結び、契約なら採用履歴の記録版・経済キー・区間、帰属条件版と元の受払を照合。通常のpaymentと契約の経済キーでは `VM:` 始まりをCHECKで拒否する。VMならevent_keyに予約接頭辞 `VM:` とreceipt_keyの全文、番号1を用い、(取引,決済版)からvm_statement、(決済版,receipt_key)からvm_receiptへのFKを検査。各行の通貨は対象通貨に限る。期間の実績は比較側の集合に含め、必要キーごとに使用版又は不足と全用途を残す。警告・未解決でも対象と出所を消さない |
+| pl_fx_input | 報告指定時、側×通貨又は期間受払ごとに換算先と入力候補を保持する。途中日は(context_id,scope,market_date)で選択結果を共有する。使用可能な同一参照版の市場から、日付・両締切条件・順位を検査して1版又は不足を保存する。比較日換算とd1の受払は比較市場へ複合FK。途中日の市場なしはmarket_id=NULLとNO_ELIGIBLE_MARKET、市場内の経路なしは採用IDとMISSING_FXを区別して保持する。未知額には経路又は欠落を先に固定し、厳密なゼロと確定したら換算を省く。既知のゼロ・同通貨・報告指定なしは追加市場不要 |
 
-確認中に取引・実績の訂正が並行した場合は読取開始時点でそろえる。直列化失敗時は同じ操作IDで確認全体を再試行し、既存受付があれば保存済み応答を使う。確認完了時に親と全子を封印し、封印のないPL条件のコミット、封印後の行追加・更新・削除を拒否する。操作再送は保存済みの確認を返す。新規起動では条件をロックし、両側と選択済みの途中日市場をUUID順にロックして停止を再検査する。確認後の新規ロック版や実績の追加で選び直さない。市場停止と受付の順序は同じ市場ロックで決まる。
+確認完了時に親と全子を封印し、封印のないPL条件のコミット、封印後の行追加・更新・削除を拒否する。操作再送は保存済みの確認を返す。新規起動では条件をロックし、両側と選択済みの途中日市場をUUID順にロックして停止を再検査する。確認後の新規ロック版や実績の追加で選び直さない。市場停止と受付の順序は同じ市場ロックで決まる。
 
 ### 日次PLの試行と公開
 
