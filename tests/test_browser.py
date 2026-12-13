@@ -342,14 +342,7 @@ def test_browser_replay_after_restore(
         run_browser("保管wheel配備後", env, tmp_path)
 
 
-def test_browser_overnight_irs(
-    database, seed_stage, wheel_archive, tmp_path, pgserver, monkeypatch
-):
-    from helpers import restore_database
-    from pyquant import db
-
-    seed_stage(2)
-    env = environment(wheel_archive)
+def run_irs_browser(case, env, tmp_path):
     with ExitStack() as stack:
         start_servers(stack, env, tmp_path)
         for role in ("BUILD", "EVAL", "IMPORT", "FIXING_IMPORT"):
@@ -360,7 +353,18 @@ def test_browser_overnight_irs(
                     tmp_path / (role + ".log"),
                 )
             )
-        run_browser("後決めIRSと確定レート", env, tmp_path)
+        run_browser(case, env, tmp_path)
+
+
+def test_browser_overnight_irs(
+    database, seed_stage, wheel_archive, tmp_path, pgserver, monkeypatch
+):
+    from helpers import restore_database
+
+    from pyquant import db
+
+    seed_stage(2)
+    run_irs_browser("後決めIRSと確定レート", environment(wheel_archive), tmp_path)
 
     with db.session() as c:
         first_job = db.one(
@@ -402,3 +406,14 @@ def test_browser_market_fixing_return(flow, seed_stage, wheel_archive, tmp_path)
         "missing_keys": 0,
         "required_keys": 2,
     }
+
+
+def test_browser_term_irs(database, client, seed_stage, wheel_archive, tmp_path):
+    from pyquant import cli
+
+    database.write_text("2024-12-27T08:00:00+09:00")
+    seed_stage(2)
+    cli.seed("http://testserver", 2, "term-irs")
+    (ref,) = client.get("/api/v1/reference-sets?set_key=JPY_TERM").json()["items"]
+    env = environment(wheel_archive) | {"PYQUANT_TERM_REF": ref["ref_id"]}
+    run_irs_browser("前決めIRSの通常期と末尾スタブ", env, tmp_path)

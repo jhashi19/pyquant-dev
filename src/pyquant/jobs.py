@@ -34,6 +34,7 @@ from .db import (
     session,
     write,
 )
+from .irs_curves import FORECAST_KEYS
 from .markets import artifacts, build_report
 from .reference import setting
 from .version import live_versions, unique_logic
@@ -134,9 +135,9 @@ def resolve_inputs(c, body):
             field="market",
         )
     ref = c.execute(
-        """SELECT * FROM reference_set WHERE state='PUBLISHED' AND set_key='STANDARD' AND published_at<=%s AND valid_from<=%s
-      AND (valid_to IS NULL OR valid_to>%s) AND ref_id=coalesce(%s,ref_id) ORDER BY published_at DESC,version_no DESC LIMIT 1""",
-        (body.ref_as_of, body.ref_as_of, body.ref_as_of, body.ref_id),
+        """SELECT * FROM reference_set WHERE state='PUBLISHED' AND (ref_id=%s OR (%s::uuid IS NULL AND set_key='STANDARD')) AND published_at<=%s AND valid_from<=%s
+      AND (valid_to IS NULL OR valid_to>%s) ORDER BY published_at DESC,version_no DESC LIMIT 1""",
+        (body.ref_id, body.ref_id, body.ref_as_of, body.ref_as_of, body.ref_as_of),
     ).fetchone()
     if not ref or {"scope": m["scope"]} not in ref["rules"]["scopes"]:
         raise Problem(
@@ -146,7 +147,8 @@ def resolve_inputs(c, body):
         )
     pricing = setting(c, body.pricing_setting_id, "PRICING")
     execution = setting(c, body.execution_setting_id, "EXECUTION")
-    build = setting(c, m["build_setting_id"])["rules"]
+    build_version = setting(c, m["build_setting_id"], "BUILD")
+    build = build_version["rules"]
     if body.report_ccy not in (None, "JPY"):
         raise Problem("INVALID_REPORT_CCY", "段階1はJPYに対応します")
     members = []
@@ -162,13 +164,21 @@ def resolve_inputs(c, body):
                 field="trade_ids",
             )
         is_irs = t["product"] == "IRS"
-        if pricing["rules"]["model"] != (
-            "OVERNIGHT_IRS" if is_irs else "DISCOUNT_BOND_Z"
-        ):
+        model = "DISCOUNT_BOND_Z"
+        if is_irs:
+            term = one(
+                c,
+                "SELECT tenor FROM irs_terms WHERE trade_version_id=%s",
+                (t["trade_version_id"],),
+            )
+            model = "TERM_IRS" if term["tenor"] == "3M" else "OVERNIGHT_IRS"
+        if pricing["rules"]["model"] != model:
             raise Problem("INVALID_SETTING", "商品の価格計算設定を指定してください")
         if is_irs and (
             execution["rules"].get("format_version") != 2
             or t["ref_id"] != ref["ref_id"]
+            or m["ref_id"] != ref["ref_id"]
+            or build_version["ref_id"] != ref["ref_id"]
             or pricing["ref_id"] != ref["ref_id"]
             or execution["ref_id"] != ref["ref_id"]
         ):
@@ -296,14 +306,15 @@ def confirm(request: Request, body: PvInput):
         m, ref, members = resolve_inputs(c, body)
         report = pv_report(c, members, body)
         req.require_complete(report)
-        if any(
-            r["status"] == "FORECAST" for r in report["items"]
-        ) and "SYN_ON_FORECAST" not in artifacts(c, m["market_id"]):
-            raise Problem(
-                "MISSING_CURVE",
-                "翌日物指数の予測曲線が不足しています",
-                issue_details={"index_id": "SYN-ON", "tenor": "ON"},
-            )
+        available = artifacts(c, m["market_id"])
+        for r in report["items"]:
+            key = (r["index_id"], r["tenor"])
+            if r["status"] == "FORECAST" and FORECAST_KEYS.get(key) not in available:
+                raise Problem(
+                    "MISSING_CURVE",
+                    f"{key[0]}/{key[1]} の予測曲線が不足しています",
+                    issue_details={"index_id": key[0], "tenor": key[1]},
+                )
         logic = unique_logic(c, "EVAL")
         fixing_id = req.freeze(c, report)
         id = one(
@@ -550,7 +561,8 @@ def results(job_id: UUID):
             kind = "UNIT_ERRORS"
         items = rows(
             c,
-            "SELECT u.*,tv.product FROM unit_result u JOIN trade_version tv USING(trade_version_id,trade_id) WHERE job_id=%s AND attempt_id=%s ORDER BY trade_id",
+            """SELECT u.*,tv.product,i.tenor FROM unit_result u JOIN trade_version tv USING(trade_version_id,trade_id)
+            LEFT JOIN irs_terms i USING(trade_version_id) WHERE job_id=%s AND attempt_id=%s ORDER BY trade_id""",
             (job_id, attempt),
         )
         for r in items:
@@ -564,10 +576,10 @@ def results(job_id: UUID):
                 if cf["leg"] == "FLOAT":
                     cf["observations"] = rows(
                         c,
-                        """SELECT o.index_id,'ON' AS tenor,o.observation_date,o.next_business_date,o.due_at,
+                        """SELECT o.index_id,o.tenor,o.index_value_date,o.index_maturity_date,o.observation_date,o.next_business_date,o.due_at,
                        o.applied_from AS from_date,o.applied_to AS to_date,o.applied_to-o.applied_from AS days,
-                       CASE WHEN p.forecast_artifact_id IS NOT NULL THEN o.observation_date END AS forecast_from_date,
-                       CASE WHEN p.forecast_artifact_id IS NOT NULL THEN o.next_business_date END AS forecast_to_date,
+                       CASE WHEN p.forecast_artifact_id IS NOT NULL THEN coalesce(o.index_value_date,o.observation_date) END AS forecast_from_date,
+                       CASE WHEN p.forecast_artifact_id IS NOT NULL THEN coalesce(o.index_maturity_date,o.next_business_date) END AS forecast_to_date,
                        p.rate,p.fixing_version_id,p.forecast_artifact_id,a.build_attempt_id,
                        CASE WHEN p.fixing_version_id IS NULL THEN 'FORECAST' ELSE 'ACTUAL' END AS status
                        FROM pv_observation p JOIN irs_observation o USING(trade_version_id,period_no,observation_no)
@@ -590,7 +602,14 @@ def results(job_id: UUID):
                 else None
             )
             r["status"] = "SUCCESS" if r["pv"] is not None else "FAILED"
-            r["model"] = "OVERNIGHT_IRS" if r["product"] == "IRS" else "DISCOUNT_BOND_Z"
+            tenor = r.pop("tenor")
+            r["model"] = (
+                "TERM_IRS"
+                if tenor == "3M"
+                else "OVERNIGHT_IRS"
+                if tenor == "ON"
+                else "DISCOUNT_BOND_Z"
+            )
             r["collateral_ccy"] = one(
                 c,
                 "SELECT collateral_ccy FROM context_member WHERE context_id=%s AND trade_id=%s",

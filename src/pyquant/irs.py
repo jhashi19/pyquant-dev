@@ -1,9 +1,9 @@
-"""Resolve overnight IRS draft terms to immutable contract payments and observations."""
+"""Resolve IRS draft terms to immutable contract payments and observations."""
 
 import re
 from calendar import monthrange
 from dataclasses import asdict
-from datetime import date, timezone
+from datetime import UTC, date
 from decimal import Decimal, InvalidOperation
 from itertools import pairwise
 
@@ -11,10 +11,18 @@ from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_se
 
 from . import irs_curves, requirements
 from .db import Problem, js, one, rows
-from .overnight import CouponPeriod, coupon_period, overnight_observations
+from .overnight import (
+    DAY_BASIS,
+    CouponPeriod,
+    coupon_period,
+    overnight_observations,
+    term_observation,
+    three_month_date,
+)
 from .reference import get_ref
 
 FLOAT_FORMULA = "符号 × N × (複利因子 − 1 ＋ spread × ACT/365F)"
+TERM_FORMULA = "符号 × N × (3M金利 ＋ spread) × ACT/360"
 
 
 DECIMAL_TEXT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?")
@@ -55,6 +63,7 @@ class FloatingLeg(DraftFields):
     tenor: str | None = None
     spread: str | None = None
     schedule: ScheduleInput | None = None
+    stub_rate_rule: str | None = None
     observation_shift: StrictInt | None = None
     lookback: StrictInt | None = None
     lockout: StrictInt | None = None
@@ -63,7 +72,7 @@ class FloatingLeg(DraftFields):
     def serialize(self, handler):
         # Existing createTrade receipts include these optional inputs only when supplied.
         data = handler(self)
-        for name in OBSERVATION_OPTIONS:
+        for name in (*OBSERVATION_OPTIONS, "stub_rate_rule"):
             if name not in self.model_fields_set:
                 data.pop(name, None)
         return data
@@ -104,8 +113,8 @@ def decimal_input(value, path):
         invalid(path)
 
 
-def fixed_coupon_amount(notional, rate, period, direction):
-    amount = notional * rate * (period.end - period.start).days / 365
+def fixed_coupon_amount(notional, rate, period, direction, basis=365):
+    amount = notional * rate * (period.end - period.start).days / basis
     if direction == "PAY":
         amount = -amount
     storable_decimal(amount, "terms.fixed_leg.rate")
@@ -153,7 +162,10 @@ def terms_detail(c, vid):
     if not term:
         return {}
     if term["entered_terms"] is not None:
-        return term["entered_terms"]
+        entered = term["entered_terms"]
+        if term["tenor"] == "3M":
+            entered["float_leg"]["stub_rate_rule"] = term["stub_rate_rule"]
+        return entered
     receive = term["receive_float"]
     return {
         "fixed_leg": {
@@ -167,6 +179,7 @@ def terms_detail(c, vid):
             "index_id": term["index_id"],
             "tenor": term["tenor"],
             "schedule": term["float_schedule"],
+            "stub_rate_rule": term["stub_rate_rule"],
         },
     }
 
@@ -207,6 +220,7 @@ def contract_periods(schedule, ref, path):
         invalid(path + ".payment_lag_business_days")
     frequency = schedule.get("frequency")
     boundaries = [start, end]
+    stub_boundary = None
     if frequency == "TERM":
         for name in ("stub", "roll_day"):
             if schedule.get(name) is not None:
@@ -245,15 +259,17 @@ def contract_periods(schedule, ref, path):
             if candidate <= limit if backwards else candidate >= limit:
                 break
             regular.append(candidate)
-        if candidate != limit and stub.startswith("LONG") and len(regular) > 1:
-            regular.pop()
+        if candidate != limit:
+            stub_boundary = limit
+            if stub.startswith("LONG") and len(regular) > 1:
+                regular.pop()
         boundaries = sorted([*regular, limit])
     for left, right in pairwise(boundaries):
         try:
             period = coupon_period(left, right, calendar, lag)
         except Problem as exc:
             raise Problem(exc.body["code"], str(exc), field=path) from exc
-        yield period, right
+        yield period, right, stub_boundary in (left, right)
 
 
 def contract(c, t):
@@ -305,32 +321,58 @@ def contract(c, t):
             for name in OBSERVATION_OPTIONS:
                 option = value.get(name)
                 if option is not None and (type(option) is not int or option != 0):
-                    invalid(
-                        path + "." + name, "後決め観測の調整日数は0を指定してください"
-                    )
+                    invalid(path + "." + name, "観測の調整日数は0を指定してください")
             idx = ref.get("index_conventions", {}).get(value.get("index_id"))
             if not idx or idx["ccy"] != t["cf_ccy"]:
                 invalid(path + ".index_id")
-            if value.get("tenor") != "ON" or value["tenor"] != idx["tenor"]:
+            if value.get("tenor") not in ("ON", "3M") or value["tenor"] != idx["tenor"]:
                 invalid(path + ".tenor")
-        for no, (period, unadjusted_end) in enumerate(periods, 1):
+            stub_rule = value.get("stub_rate_rule")
+            if stub_rule is not None and (
+                idx["tenor"] == "ON" or stub_rule != "REGULAR_TENOR"
+            ):
+                invalid(path + ".stub_rate_rule")
+            if idx["tenor"] == "3M" and (value.get("schedule") or {}).get(
+                "frequency"
+            ) not in ("TERM", "3M"):
+                invalid(
+                    path + ".schedule.frequency", "単一期または3Mを指定してください"
+                )
+        for no, (period, unadjusted_end, stub) in enumerate(periods, 1):
+            rule = ref["coupon_rules"][value["schedule"]["rule_key"]]
+            basis = DAY_BASIS[rule["day_count"]]
             observations = []
             if not fixed:
+                if idx["day_count"] != rule["day_count"]:
+                    invalid(path + ".index_id", "指数と利息の規約を確認してください")
+                if idx["tenor"] == "3M":
+                    reset = term_observation(period, ref["calendar"], idx)
+                    if value["schedule"]["frequency"] == "TERM":
+                        start = date.fromisoformat(value["schedule"]["start"])
+                        stub = (
+                            unadjusted_end != three_month_date(start)
+                            and period.end != reset.index_maturity_date
+                        )
+                    if stub and not stub_rule:
+                        invalid(
+                            path + ".stub_rate_rule",
+                            "端数期に使用する金利を指定してください",
+                        )
+                    resets = [reset]
+                else:
+                    resets = overnight_observations(
+                        period.start, period.end, ref["calendar"], idx
+                    )
                 observations = [
                     dict(
                         asdict(o),
                         observation_no=i,
-                        due_at=o.due_at.astimezone(timezone.utc),
+                        due_at=o.due_at.astimezone(UTC),
                         trade_version_id=t["trade_version_id"],
                         leg="FLOAT",
                         period_no=no,
                     )
-                    for i, o in enumerate(
-                        overnight_observations(
-                            period.start, period.end, ref["calendar"], idx
-                        ),
-                        1,
-                    )
+                    for i, o in enumerate(resets, 1)
                 ]
             name = "FIXED" if fixed else "FLOAT"
             payments.append(
@@ -346,11 +388,15 @@ def contract(c, t):
                     "payment_date": period.payment_date,
                     "ccy": t["cf_ccy"],
                     "amount": fixed_coupon_amount(
-                        t["notional"], number, period, value["direction"]
+                        t["notional"], number, period, value["direction"], basis
                     )
                     if fixed
                     else None,
-                    "formula": None if fixed else FLOAT_FORMULA,
+                    "formula": None
+                    if fixed
+                    else TERM_FORMULA
+                    if idx["tenor"] == "3M"
+                    else FLOAT_FORMULA,
                     "observations": observations,
                 }
             )
@@ -364,7 +410,7 @@ def store_schedule(c, t, payments):
     fixed, floating = t["terms"]["fixed_leg"], t["terms"]["float_leg"]
     c.execute(
         """UPDATE irs_terms SET receive_float=%s,fixed_rate=%s,spread=%s,index_id=%s,tenor=%s,
-                 fixed_schedule=%s,float_schedule=%s WHERE trade_version_id=%s""",
+                 fixed_schedule=%s,float_schedule=%s,stub_rate_rule=%s WHERE trade_version_id=%s""",
         (
             floating["direction"] == "RECEIVE",
             Decimal(fixed["rate"]),
@@ -373,6 +419,7 @@ def store_schedule(c, t, payments):
             floating["tenor"],
             js(fixed["schedule"]),
             js(floating["schedule"]),
+            floating.get("stub_rate_rule"),
             vid,
         ),
     )
@@ -390,7 +437,10 @@ def store_schedule(c, t, payments):
         )
         for i, o in enumerate(p["observations"], 1):
             c.execute(
-                """INSERT INTO irs_observation VALUES (%s,'FLOAT',%s,%s,%s,%s,%s,%s,%s,%s)""",
+                """INSERT INTO irs_observation (
+                    trade_version_id,leg,period_no,observation_no,index_id,observation_date,next_business_date,
+                    applied_from,applied_to,due_at,tenor,index_value_date,index_maturity_date)
+                    VALUES (%s,'FLOAT',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
                 (
                     vid,
                     p["period_no"],
@@ -401,6 +451,9 @@ def store_schedule(c, t, payments):
                     o["applied_from"],
                     o["applied_to"],
                     o["due_at"],
+                    o["tenor"],
+                    o["index_value_date"],
+                    o["index_maturity_date"],
                 ),
             )
 
@@ -408,6 +461,9 @@ def store_schedule(c, t, payments):
 def valuation_inputs(c, trade, context, artifacts):
     vid = trade["trade_version_id"]
     terms = one(c, "SELECT * FROM irs_terms WHERE trade_version_id=%s", (vid,))
+    ref = get_ref(c, trade["ref_id"])
+    index = ref["index_conventions"][terms["index_id"]]
+    component = irs_curves.FORECAST_KEYS[terms["index_id"], terms["tenor"]]
     periods = {"FIXED": [], "FLOAT": []}
     for p in rows(
         c,
@@ -432,8 +488,8 @@ def valuation_inputs(c, trade, context, artifacts):
         "contract_observations": observations,
         "valuation_date": context["valuation_date"],
         "cutoff": context["fixing_cutoff"],
-        "calendar": None,
-        "index": None,
-        "forecast_df": irs_curves.lookup(artifacts.get("SYN_ON_FORECAST")),
+        "calendar": ref["calendar"],
+        "index": index,
+        "forecast_df": irs_curves.lookup(artifacts.get(component)),
         "discount_df": irs_curves.lookup(artifacts.get("JPY_DISCOUNT")),
     }

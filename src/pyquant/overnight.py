@@ -1,11 +1,14 @@
-"""JPY overnight coupons and single-period OIS on resolved, in-memory inputs."""
+"""JPY IRS coupons and single-period OIS on resolved, in-memory inputs."""
 
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from math import exp, expm1, fsum, isfinite, log1p
 from zoneinfo import ZoneInfo
 
 from .valuation import Problem, adjust, checked, following
+
+DAY_BASIS = {"ACT/360": 360, "ACT/365F": 365}
 
 
 @dataclass(frozen=True)
@@ -23,7 +26,7 @@ class CouponPeriod:
 
 
 def coupon_period(start, end, calendar, payment_lag):
-    """SYN-365-P1 uses adjusted accrual dates, Modified Following, ACT/365F."""
+    """Adjust accrual boundaries before applying the payment lag."""
     if payment_lag < 0:
         raise Problem(
             "INVALID_SCHEDULE", "支払遅延には0以上の営業日数を指定してください"
@@ -44,10 +47,13 @@ class Observation:
     applied_to: date
     due_at: datetime
     observation_no: int | None = None
+    tenor: str = "ON"
+    index_value_date: date | None = None
+    index_maturity_date: date | None = None
 
     @property
     def key(self):
-        return self.index_id, "ON", self.observation_date
+        return self.index_id, self.tenor, self.observation_date
 
 
 def overnight_observations(start, end, calendar, index):
@@ -81,6 +87,52 @@ def overnight_observations(start, end, calendar, index):
         obs = nxt
 
 
+def three_month_date(start, *, month_end=False):
+    year, month = divmod(start.year * 12 + start.month - 1 + 3, 12)
+    last = monthrange(year, month + 1)[1]
+    return date(year, month + 1, last if month_end else min(start.day, last))
+
+
+def term_observation(period, calendar, index):
+    """Fix two business days before A. The index maturity is independent of B."""
+    if (
+        index["tenor"] != "3M"
+        or index["day_count"] != "ACT/360"
+        or index["value_lag_business_days"] != 2
+        or index["publication_lag_business_days"] != 0
+        or index["observation_calendar"] != calendar["key"]
+        or index["publication_calendar"] != calendar["key"]
+    ):
+        raise Problem(
+            "INVALID_INDEX", "3M指数の起算・公表規約とカレンダーを確認してください"
+        )
+    lag = index["value_lag_business_days"]
+    obs = period.start
+    for _ in range(lag):
+        obs = following(obs - timedelta(days=1), calendar, -1)
+    value = obs
+    for _ in range(lag):
+        value = following(value + timedelta(days=1), calendar)
+    next_day = following(obs + timedelta(days=1), calendar)
+    last = value.replace(day=monthrange(value.year, value.month)[1])
+    eom = value == following(last, calendar, -1)
+    maturity = adjust(three_month_date(value, month_end=eom), calendar)
+    due = datetime.combine(
+        obs, time.fromisoformat(index["publication_time"]), ZoneInfo(index["timezone"])
+    )
+    return Observation(
+        index["index_id"],
+        obs,
+        next_day,
+        period.start,
+        period.end,
+        due,
+        tenor=index["tenor"],
+        index_value_date=value,
+        index_maturity_date=maturity,
+    )
+
+
 def fixing_status(observation, snapshot, cutoff):
     """snapshot contains only the versions eligible at its frozen information cutoff."""
     if cutoff.utcoffset() is None:
@@ -97,7 +149,7 @@ def require_observation(observation, snapshot, cutoff):
             "MISSING_FIXING",
             f"{observation.key} の確定レートが不足しています",
             index_id=observation.index_id,
-            tenor="ON",
+            tenor=observation.tenor,
             observation_date=observation.observation_date.isoformat(),
             due_at=observation.due_at.isoformat(),
         )
@@ -123,53 +175,59 @@ def floating_coupon(period, calendar, index, cutoff, snapshot, forecast_df):
     return compound_coupon(classified, snapshot, forecast_df)
 
 
+def resolve_rate(obs, status, snapshot, forecast_df):
+    fixing_id = curve_id = None
+    if status == "ACTUAL":
+        version = snapshot[obs.key]
+        fixing_id = version["fixing_version_id"]
+        rate = float(version["normalized_value"])
+    else:
+        if forecast_df is None:
+            raise Problem(
+                "MISSING_CURVE",
+                f"{obs.index_id}/{obs.tenor} の予測曲線がありません",
+                issue_details={"index_id": obs.index_id, "tenor": obs.tenor},
+            )
+        start = obs.index_value_date or obs.observation_date
+        end = obs.index_maturity_date or obs.next_business_date
+        q0, curve_id = forecast_df(start)
+        q1, end_curve_id = forecast_df(end)
+        if end_curve_id != curve_id:
+            raise Problem("INCOMPATIBLE_CURVE", "予測係数の版が一致しません")
+        basis = 360 if obs.tenor == "3M" else 365
+        rate = (checked(q0, True) / checked(q1, True) - 1) * basis / (end - start).days
+    return {
+        "observation_no": obs.observation_no,
+        "index_id": obs.index_id,
+        "tenor": obs.tenor,
+        "observation_date": obs.observation_date,
+        "due_at": obs.due_at,
+        "from_date": obs.applied_from,
+        "to_date": obs.applied_to,
+        "next_business_date": obs.next_business_date,
+        "index_value_date": obs.index_value_date,
+        "index_maturity_date": obs.index_maturity_date,
+        "days": (obs.applied_to - obs.applied_from).days,
+        "rate": checked(rate),
+        "status": status,
+        "fixing_version_id": fixing_id,
+        "forecast_artifact_id": curve_id,
+    }
+
+
 def compound_coupon(classified, snapshot, forecast_df):
     logs, observations = [], []
     for obs, status in classified:
-        fixing_id = curve_id = None
-        if status == "ACTUAL":
-            version = snapshot[obs.key]
-            fixing_id = version["fixing_version_id"]
-            rate = float(version["normalized_value"])
-        else:
-            if forecast_df is None:
-                raise Problem(
-                    "MISSING_CURVE",
-                    f"{obs.index_id}/ON の予測曲線がありません",
-                    issue_details={"index_id": obs.index_id, "tenor": "ON"},
-                )
-            q0, curve_id = forecast_df(obs.observation_date)
-            q1, end_curve_id = forecast_df(obs.next_business_date)
-            if end_curve_id != curve_id:
-                raise Problem("INCOMPATIBLE_CURVE", "予測係数の版が一致しません")
-            index_days = (obs.next_business_date - obs.observation_date).days
-            rate = (checked(q0, True) / checked(q1, True) - 1) * 365 / index_days
-        days = (obs.applied_to - obs.applied_from).days
-        logs.append(log_factor(rate, days))
-        observations.append(
-            {
-                "observation_no": obs.observation_no,
-                "index_id": obs.index_id,
-                "tenor": "ON",
-                "observation_date": obs.observation_date,
-                "due_at": obs.due_at,
-                "from_date": obs.applied_from,
-                "to_date": obs.applied_to,
-                "next_business_date": obs.next_business_date,
-                "days": days,
-                "rate": rate,
-                "status": status,
-                "fixing_version_id": fixing_id,
-                "forecast_artifact_id": curve_id,
-            }
-        )
+        resolved = resolve_rate(obs, status, snapshot, forecast_df)
+        logs.append(log_factor(resolved["rate"], resolved["days"]))
+        observations.append(resolved)
     try:
         return checked(expm1(fsum(logs))), observations
     except OverflowError as exc:
         raise Problem("NON_FINITE_RESULT", "後決め複利が数値の範囲外です") from exc
 
 
-def price_overnight_irs(
+def price_irs(
     *,
     notional,
     fixed_rate,
@@ -189,6 +247,8 @@ def price_overnight_irs(
     """Amounts are in the contract currency. Both signed legs remain visible after netting."""
     n = checked(float(notional), True)
     float_sign = 1 if receive_float else -1
+    tenor = index["tenor"]
+    day_basis = DAY_BASIS[index["day_count"]]
     # Resolve every remaining fixing before consulting either curve. Preserve
     # contract period numbers even when earlier coupons have already settled.
     remaining = [
@@ -197,23 +257,31 @@ def price_overnight_irs(
         for number, period in enumerate(periods, 1)
         if period.payment_date > valuation_date
     ]
-    classified = {
-        number: [
-            (o, require_observation(o, snapshot, cutoff))
-            for o in contract_observations[number]
+    classified = {}
+    for leg, number, period in remaining:
+        if leg != "FLOAT":
+            continue
+        if contract_observations is not None:
+            resets = contract_observations[number]
+        elif tenor == "3M":
+            resets = [term_observation(period, calendar, index)]
+        else:
+            resets = overnight_observations(period.start, period.end, calendar, index)
+        classified[number] = [
+            (o, require_observation(o, snapshot, cutoff)) for o in resets
         ]
-        if contract_observations is not None
-        else classified_observations(period, calendar, index, cutoff, snapshot)
-        for leg, number, period in remaining
-        if leg == "FLOAT"
-    }
     if remaining and discount_df is None:
         raise Problem("MISSING_CURVE", "支払日の割引曲線がありません")
     cashflows = []
     for leg, number, period in remaining:
-        alpha = (period.end - period.start).days / 365
+        alpha = (period.end - period.start).days / day_basis
         observations = []
-        if leg == "FLOAT":
+        if leg == "FLOAT" and tenor == "3M":
+            ((obs, status),) = classified[number]
+            rate = resolve_rate(obs, status, snapshot, forecast_df)
+            observations = [rate]
+            amount = float_sign * n * (rate["rate"] + float(spread)) * alpha
+        elif leg == "FLOAT":
             compound, observations = compound_coupon(
                 classified[number], snapshot, forecast_df
             )
@@ -237,6 +305,10 @@ def price_overnight_irs(
         "cashflows": cashflows,
         "pv": checked(fsum(row["discounted_amount"] for row in cashflows)),
     }
+
+
+# Preserve the public entry point for earlier numerical callers.
+price_overnight_irs = price_irs
 
 
 def calibrate_started_ois(

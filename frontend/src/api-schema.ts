@@ -942,7 +942,7 @@ export interface components {
             /** Expected Revision */
             expected_revision: number;
             /** Component Keys */
-            component_keys: ("JPY_DISCOUNT" | "ISSUER_Z" | "SYN_ON_FORECAST")[];
+            component_keys: ("JPY_DISCOUNT" | "ISSUER_Z" | "SYN_ON_FORECAST" | "SYN_TERM_3M_FORECAST")[];
         };
         /** BuildPreview */
         BuildPreview: {
@@ -1266,6 +1266,65 @@ export interface components {
              * Format: uuid
              */
             context_id: string;
+        };
+        /** ContractObservation */
+        ContractObservation: {
+            /** Index Id */
+            index_id: string;
+            /**
+             * Tenor
+             * @enum {string}
+             */
+            tenor: "ON" | "3M";
+            /**
+             * Observation Date
+             * Format: date
+             */
+            observation_date: string;
+            /**
+             * Next Business Date
+             * Format: date
+             */
+            next_business_date: string;
+            /** Index Value Date */
+            index_value_date: string | null;
+            /** Index Maturity Date */
+            index_maturity_date: string | null;
+            /**
+             * Applied From
+             * Format: date
+             */
+            applied_from: string;
+            /**
+             * Applied To
+             * Format: date
+             */
+            applied_to: string;
+            /**
+             * Due At
+             * Format: date-time
+             */
+            due_at: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** ContractPayment */
+        ContractPayment: {
+            /** Event Key */
+            event_key: string;
+            /** Payment No */
+            payment_no: number;
+            /**
+             * Payment Date
+             * Format: date
+             */
+            payment_date: string;
+            /** Amount */
+            amount: string | null;
+            /** Observations */
+            observations?: components["schemas"]["ContractObservation"][] | null;
+        } & {
+            [key: string]: unknown;
         };
         /** Coverage */
         Coverage: {
@@ -1694,6 +1753,8 @@ export interface components {
             /** Spread */
             spread?: string | null;
             schedule?: components["schemas"]["ScheduleInput"] | null;
+            /** Stub Rate Rule */
+            stub_rate_rule?: string | null;
             /** Observation Shift */
             observation_shift?: number | null;
             /** Lookback */
@@ -2099,6 +2160,10 @@ export interface components {
              * Format: date
              */
             next_business_date: string;
+            /** Index Value Date */
+            index_value_date: string | null;
+            /** Index Maturity Date */
+            index_maturity_date: string | null;
             /** Forecast From Date */
             forecast_from_date: string | null;
             /** Forecast To Date */
@@ -2467,6 +2532,10 @@ export interface components {
              * @enum {string}
              */
             purpose: "BUILD" | "COUPON";
+            /** Index Value Date */
+            index_value_date?: string | null;
+            /** Index Maturity Date */
+            index_maturity_date?: string | null;
             /**
              * From Date
              * Format: date
@@ -2612,9 +2681,7 @@ export interface components {
              */
             draft_token: string;
             /** Payments */
-            payments: {
-                [key: string]: unknown;
-            }[];
+            payments: components["schemas"]["ContractPayment"][];
             /** History */
             history: components["schemas"]["Event"][];
             /** Job Ids */
@@ -2739,6 +2806,7 @@ export interface operations {
         parameters: {
             query?: {
                 ref_as_of?: string | null;
+                set_key?: string | null;
             };
             header?: never;
             path?: never;

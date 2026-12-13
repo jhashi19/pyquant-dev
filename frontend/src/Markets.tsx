@@ -436,7 +436,11 @@ export function NewMarket() {
             id="ref_id"
             display={refName}
             value={ref?.ref_id || ""}
-            onChange={setRid}
+            onChange={(v) => {
+              setRid(v);
+              setSid("");
+              setSelected([]);
+            }}
           />
           <Field
             label="マーケットデータの対象範囲"
@@ -450,7 +454,10 @@ export function NewMarket() {
             id="setting_id"
             display={settingName}
             value={build?.setting_id || ""}
-            onChange={setSid}
+            onChange={(v) => {
+              setSid(v);
+              setSelected([]);
+            }}
           />
           <Field
             label="データ基準日"
@@ -524,7 +531,9 @@ export function ComponentTable({ m }: { m: Reply<"getMarket"> }) {
                       ]
                     : []),
                   [
-                    "割引係数",
+                    a.component_key.endsWith("_FORECAST")
+                      ? "予測係数"
+                      : "割引係数",
                     "adjusted_df" in a.nodes[0]
                       ? a.nodes[0].adjusted_df
                       : a.nodes[0].df,
@@ -789,7 +798,7 @@ export function MarketDetail({ id }: { id: string }) {
             )}
             {tab === "構築" && (
               <>
-                {m.scope === "JPY_IRS_SYN" && (
+                {ids.includes("JPY_DISCOUNT") && !ids.includes("ISSUER_Z") && (
                   <section>
                     <h2>構築用の確定レート</h2>
                     <p>
@@ -1069,7 +1078,12 @@ export function MarketDetail({ id }: { id: string }) {
             )}
           </section>
           {m.state === "LOCKED" && !m.stopped_at && (
-            <a href={"/calculations/pv?market_id=" + id}>
+            <a
+              href={
+                "/calculations/pv?" +
+                new URLSearchParams({ market_id: id, ref_id: m.ref_id })
+              }
+            >
               このマーケットデータで評価
             </a>
           )}
@@ -1124,7 +1138,12 @@ export function BuildDetail({ mid, id }: { mid: string; id: string }) {
                   ["構築物ID", a.artifact_id],
                   a.component_key === "ISSUER_Z"
                     ? ["年率Zスプレッド（小数）", a.annual_spread]
-                    : ["終点の割引係数（無単位）", a.terminal_df],
+                    : [
+                        a.component_key.endsWith("_FORECAST")
+                          ? "終点の予測係数（無単位）"
+                          : "終点の割引係数（無単位）",
+                        a.terminal_df,
+                      ],
                 ]}
               />
             </article>

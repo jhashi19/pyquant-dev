@@ -111,7 +111,12 @@ def trade_detail(c, id, vid, lock=False):
                 (vid, p["leg"], p["period_no"]),
             )
             p.update(period)
-            p["formula"] = irs.FLOAT_FORMULA if p["leg"] == "FLOAT" else None
+            formula = (
+                irs.TERM_FORMULA
+                if trade["terms"]["float_leg"]["tenor"] == "3M"
+                else irs.FLOAT_FORMULA
+            )
+            p["formula"] = formula if p["leg"] == "FLOAT" else None
             p["observations"] = rows(
                 c,
                 "SELECT * FROM irs_observation WHERE trade_version_id=%s AND leg=%s AND period_no=%s ORDER BY observation_no",
@@ -228,7 +233,12 @@ def create_trade(
 PATH = "/trades/{trade_id}/versions/{version_id}"
 
 
-@router.get(PATH, operation_id="getTradeVersion", response_model=TradeVersion)
+@router.get(
+    PATH,
+    operation_id="getTradeVersion",
+    response_model=TradeVersion,
+    response_model_exclude_unset=True,
+)
 def get_trade(trade_id: UUID, version_id: UUID):
     with session() as c:
         return encoded(trade_detail(c, trade_id, version_id))
@@ -266,7 +276,10 @@ def edit_trade(request: Request, trade_id: UUID, version_id: UUID, body: EditTra
 
 
 @router.post(
-    PATH + "/preview", operation_id="previewTrade", response_model=TradeVersion
+    PATH + "/preview",
+    operation_id="previewTrade",
+    response_model=TradeVersion,
+    response_model_exclude_unset=True,
 )
 def preview(trade_id: UUID, version_id: UUID):
     with session() as c:

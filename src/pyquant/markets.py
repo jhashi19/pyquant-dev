@@ -60,9 +60,9 @@ class Replacement(Change):
 
 
 class BuildInput(Revision):
-    component_keys: list[Literal["JPY_DISCOUNT", "ISSUER_Z", "SYN_ON_FORECAST"]] = (
-        Field(min_length=1)
-    )
+    component_keys: list[
+        Literal["JPY_DISCOUNT", "ISSUER_Z", "SYN_ON_FORECAST", "SYN_TERM_3M_FORECAST"]
+    ] = Field(min_length=1)
 
 
 class Lock(Revision):
@@ -184,7 +184,7 @@ def detail(c, id):
                 **a,
                 **lineage,
                 "state": "BUILT",
-                "day_count": "ACT/365F",
+                "day_count": "ACT/360" if key == "SYN_TERM_3M_FORECAST" else "ACT/365F",
                 "interpolation": "LOG_LINEAR_DF" if not parent else "CONSTANT_Z",
                 "start_date": a["origin"],
                 "nodes": nodes,
@@ -694,12 +694,21 @@ def ack(request: Request, market_id: UUID, qa_id: UUID, body: Ack):
 def lock(request: Request, market_id: UUID, body: Lock):
     def save(c):
         m = guard(c, market_id, body.expected_revision, ["QA_PENDING"])
-        current = {a["artifact_id"] for a in artifacts(c, market_id).values()}
-        checks = rows(c, "SELECT * FROM qa_check WHERE qa_id=%s", (body.qa_id,))
+        built = artifacts(c, market_id)
+        required = setting(c, m["build_setting_id"], "BUILD")["rules"].get(
+            "components", COMPONENTS
+        )
+        current = {a["artifact_id"] for a in built.values()}
+        checks = rows(
+            c,
+            """SELECT q.* FROM qa_check q JOIN qa_run r USING(qa_id)
+            WHERE r.qa_id=%s AND r.market_id=%s AND r.revision=%s""",
+            (body.qa_id, market_id, m["revision"]),
+        )
         if (
             m["qa_id"] != body.qa_id
             or m["refresh_required_components"]
-            or len(current) != 2
+            or built.keys() != required.keys()
             or {q["artifact_id"] for q in checks} != current
             or not all(map(qa_check_accepted, checks))
         ):

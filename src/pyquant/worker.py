@@ -8,7 +8,7 @@ from . import requirements as req
 from .db import Problem, audit, js, now, one, rows, session
 from .fixing_imports import fixing_reference, parse_fixing_csv
 from .markets import BASE, COMPONENTS, CREDIT, artifacts, picks
-from .overnight import price_overnight_irs
+from .overnight import price_irs
 from .quotes import parse_csv
 from .reference import get_ref, setting
 from .valuation import adjust, calibrate, day, discount, price
@@ -368,7 +368,7 @@ def evaluate(task):
         tid, vid, ccy = t["trade_id"], t["trade_version_id"], t["cf_ccy"]
         try:
             if vid in irs_inputs:
-                result = price_overnight_irs(**irs_inputs[vid], snapshot=snapshot)
+                result = price_irs(**irs_inputs[vid], snapshot=snapshot)
                 payment_keys = {(p["leg"], p["period_no"]): p for p in by_version[vid]}
                 for cf in result["cashflows"]:
                     payment = payment_keys[cf["leg"], cf["period_no"]]

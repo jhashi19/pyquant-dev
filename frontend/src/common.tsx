@@ -116,6 +116,7 @@ export function contractAmount(value: string) {
 const codeLabels: Record<string, string> = {
   FIXING_IMPORT: "確定レート取込",
   SYN_ON_FORECAST: "SYN-ON 予測曲線",
+  SYN_TERM_3M_FORECAST: "SYN-TERM 3M 予測曲線",
   FIXED_COUPON: "固定脚利息",
   FLOAT_COUPON: "変動脚利息",
   BUY: "買い",
@@ -564,6 +565,18 @@ export const dateTime = (s?: string | null) =>
         hour12: false,
       }) + " JST"
     : "—";
+export function indexPeriod(o: Row) {
+  const a = o.index_value_date,
+    b = o.index_maturity_date;
+  if (!a || !b) return null;
+  const days = (Date.parse(b) - Date.parse(a)) / 86400000;
+  return (
+    <div>
+      指数期間 {a} 〜 {b}（{days}日）
+    </div>
+  );
+}
+
 export const localDate = "2025-04-15";
 export function VersionLink({
   kind,

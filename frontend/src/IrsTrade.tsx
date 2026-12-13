@@ -1,8 +1,12 @@
 import { useState } from "react";
+import type { components } from "./api-schema";
+
 import {
   api,
   ApiError,
   ErrorBox,
+  dateTime,
+  indexPeriod,
   Field,
   Grid,
   Row,
@@ -10,6 +14,9 @@ import {
   useLoad,
   useTask,
 } from "./common";
+
+type IrsTerms = components["schemas"]["IrsInput"];
+type Payment = components["schemas"]["ContractPayment"];
 
 const initial = {
   book_key: "SYN-BOOK-1",
@@ -35,19 +42,42 @@ const legs = {
     schedule,
   },
 };
+const termInitial = {
+  ...initial,
+  trade_date: "2024-12-27",
+  effective_from: "2024-12-27T00:00:00+09:00",
+};
+const termSchedule = {
+  start: "2025-01-02",
+  end: "2025-04-02",
+  frequency: "TERM",
+  rule_key: "SYN-360-P0",
+};
+const termLegs = {
+  fixed_leg: { direction: "PAY", rate: "0.03", schedule: termSchedule },
+  float_leg: {
+    direction: "RECEIVE",
+    index_id: "SYN-TERM",
+    tenor: "3M",
+    spread: "0",
+    schedule: termSchedule,
+  },
+};
+
 export function IrsTrade({ record }: { record?: Row }) {
+  const preferred =
+    new URLSearchParams(location.search).get("set_key") || "STANDARD";
   const [t, setT] = useState(record),
-    [form, setForm] = useState<Row>(
-      Object.fromEntries(
-        Object.entries(initial).map(([k, v]) => [
-          k,
-          record ? (record[k] ?? "") : v,
-        ]),
-      ),
+    [form, setForm] = useState<Row | undefined>(
+      () =>
+        record &&
+        Object.fromEntries(
+          Object.keys(initial).map((k) => [k, record[k] ?? ""]),
+        ),
     ),
-    [terms, setTerms] = useState<Row>(record?.terms || legs),
+    [draftTerms, setTerms] = useState<IrsTerms | undefined>(record?.terms),
     [rid, setRid] = useState(record?.ref_id || ""),
-    [preview, setPreview] = useState<Row[]>(record?.payments || []),
+    [preview, setPreview] = useState<Payment[]>(record?.payments || []),
     [edited, setEdited] = useState(false),
     [why, setWhy] = useState(""),
     [field, setField] = useState("");
@@ -57,7 +87,13 @@ export function IrsTrade({ record }: { record?: Row }) {
     refs.data?.items.filter(
       (r: Row) => r.state === "PUBLISHED" && r.rules.index_conventions,
     ) || [];
-  const ref = choices.find((r) => r.ref_id === rid) || choices[0];
+  const ref =
+    choices.find((r) => r.ref_id === rid) ||
+    choices.find((r) => r.set_key === preferred) ||
+    (preferred === "STANDARD" ? choices[0] : undefined);
+  const term = (ref?.set_key || preferred) === "JPY_TERM";
+  const terms: IrsTerms = draftTerms || (term ? termLegs : legs);
+  const fields: Row = form ?? (term ? termInitial : initial);
   const open = !t || t.version_state === "DRAFT";
   const url = location.pathname;
   const common: Record<string, string> = {
@@ -79,13 +115,17 @@ export function IrsTrade({ record }: { record?: Row }) {
       if (action === "save") {
         const body = {
           ...Object.fromEntries(
-            Object.entries(form).map(([k, v]) => [k, v === "" ? null : v]),
+            Object.entries(fields).map(([k, v]) => [k, v === "" ? null : v]),
           ),
           terms,
           ref_id: ref?.ref_id,
         };
         if (!t) {
-          const r = await api("/trades", "POST", { ...body, product: "IRS" });
+          const input: components["schemas"]["NewIrs"] = {
+            ...body,
+            product: "IRS",
+          };
+          const r = await api("/trades", "POST", input);
           location.href =
             "/trades/" + r.trade_id + "/versions/" + r.trade_version_id;
           return;
@@ -112,7 +152,9 @@ export function IrsTrade({ record }: { record?: Row }) {
       <header>
         <div>
           <a href="/trades">取引一覧</a>
-          <h1>後決めIRSの{t ? "詳細" : "登録"}</h1>
+          <h1>
+            {term ? "前決め" : "後決め"}IRSの{t ? "詳細" : "登録"}
+          </h1>
         </div>
         {t && <span>{t.version_state}</span>}
       </header>
@@ -126,7 +168,31 @@ export function IrsTrade({ record }: { record?: Row }) {
               display={(r) => r.set_key + " v" + r.version_no}
               value={ref?.ref_id || ""}
               onChange={(v) => {
+                const next = choices.find((r) => r.ref_id === v);
+                if (!next) return;
                 setRid(v);
+                const nextTerm = next.set_key === "JPY_TERM";
+                if (!t && !edited) return;
+                if (term !== nextTerm) {
+                  const rule_key = nextTerm ? "SYN-360-P0" : "SYN-365-P1";
+                  const scheduleFor = (leg?: Row | null) => ({
+                    ...leg?.schedule,
+                    rule_key,
+                  });
+                  setTerms({
+                    fixed_leg: {
+                      ...terms.fixed_leg,
+                      schedule: scheduleFor(terms.fixed_leg),
+                    },
+                    float_leg: {
+                      ...terms.float_leg,
+                      schedule: scheduleFor(terms.float_leg),
+                      index_id: nextTerm ? "SYN-TERM" : "SYN-ON",
+                      tenor: nextTerm ? "3M" : "ON",
+                      stub_rate_rule: null,
+                    },
+                  });
+                }
                 change();
               }}
             />
@@ -135,7 +201,7 @@ export function IrsTrade({ record }: { record?: Row }) {
                 key={k}
                 label={label}
                 type={k === "trade_date" ? "date" : "text"}
-                value={form[k]}
+                value={fields[k]}
                 choices={
                   k === "book_key"
                     ? ref?.rules.books
@@ -144,18 +210,19 @@ export function IrsTrade({ record }: { record?: Row }) {
                       : undefined
                 }
                 onChange={(v) => {
-                  setForm({ ...form, [k]: v });
+                  setForm({ ...fields, [k]: v });
                   change();
                 }}
               />
             ))}
           </div>
           {["fixed_leg", "float_leg"].map((key) => {
-            const leg = terms[key] || {},
+            const leg: Row = terms[key] || {},
               period = leg.schedule || {},
               fixed = key === "fixed_leg",
               name = fixed ? "固定脚" : "変動脚";
             function edit(k: string, v: string, inSchedule = false) {
+              setForm(fields);
               setTerms({
                 ...terms,
                 [key]:
@@ -194,11 +261,32 @@ export function IrsTrade({ record }: { record?: Row }) {
                       label={name + l}
                       value={leg[k] || ""}
                       choices={
-                        k === "direction" ? ["PAY", "RECEIVE"] : undefined
+                        k === "direction"
+                          ? ["PAY", "RECEIVE"]
+                          : k === "index_id"
+                            ? [term ? "SYN-TERM" : "SYN-ON"]
+                            : k === "tenor"
+                              ? [term ? "3M" : "ON"]
+                              : undefined
                       }
                       onChange={(v) => edit(k, v)}
                     />
                   ))}
+                  {!fixed && term && (
+                    <Field
+                      label="端数期に使用する金利"
+                      choices={["REGULAR_TENOR"]}
+                      choiceLabel={() => "通常の3か月金利"}
+                      empty="未指定（通常期のみ）"
+                      value={leg.stub_rate_rule || ""}
+                      onChange={(v) => edit("stub_rate_rule", v)}
+                      hint={
+                        field === "terms.float_leg.stub_rate_rule"
+                          ? "端数期に使用する金利を指定してください"
+                          : undefined
+                      }
+                    />
+                  )}
                   {Object.entries({
                     start: "開始日",
                     end: "終了日",
@@ -224,7 +312,9 @@ export function IrsTrade({ record }: { record?: Row }) {
                           : k === "rule_key"
                             ? Object.keys(ref?.rules.coupon_rules || {})
                             : k === "frequency"
-                              ? ["TERM", "1M", "3M", "6M", "1Y"]
+                              ? !fixed && term
+                                ? ["TERM", "3M"]
+                                : ["TERM", "1M", "3M", "6M", "1Y"]
                               : undefined
                       }
                       onChange={(v) => edit(k, v, true)}
@@ -236,7 +326,10 @@ export function IrsTrade({ record }: { record?: Row }) {
           })}
           {open && (
             <div className="actions">
-              <button onClick={() => task.run(() => act("save"))}>
+              <button
+                disabled={!ref}
+                onClick={() => task.run(() => act("save"))}
+              >
                 下書きを保存
               </button>
               {t && (
@@ -282,22 +375,43 @@ export function IrsTrade({ record }: { record?: Row }) {
               {
                 key: "amount",
                 label: "契約額",
-                render: (r) => r.amount ?? "未定（後決め複利）",
+                render: (r) =>
+                  r.amount ?? (term ? "評価時に決定" : "未定（後決め複利）"),
               },
               {
                 key: "observations",
                 label: "観測対象日",
                 render: (r) =>
-                  r.observations
-                    ?.map((o: Row) => o.observation_date)
-                    .join("、"),
+                  term
+                    ? r.observations?.map(
+                        (o: components["schemas"]["ContractObservation"]) => (
+                          <div key={o.observation_date}>
+                            {o.observation_date} ／ 公表期限{" "}
+                            {dateTime(o.due_at)}
+                            {indexPeriod(o)}
+                            利息期間 {o.applied_from} 〜 {o.applied_to}
+                          </div>
+                        ),
+                      )
+                    : r.observations
+                        ?.map((o: Row) => o.observation_date)
+                        .join("、"),
               },
             ]}
           />
         </section>
       )}
       {t?.version_state === "COMMITTED" && (
-        <a href={"/calculations/pv?trade_id=" + t.trade_id}>
+        <a
+          href={
+            "/calculations/pv?" +
+            new URLSearchParams({
+              trade_id: t.trade_id,
+              ref_id: t.ref_id,
+              set_key: ref?.set_key || preferred,
+            })
+          }
+        >
           この取引でPVを計算
         </a>
       )}

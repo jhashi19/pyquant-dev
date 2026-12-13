@@ -42,6 +42,9 @@ export function Trades() {
       <header>
         <h1>取引一覧</h1>
         <a href="/trades/new-irs">後決めIRSを登録</a>
+        {refs?.items.some(
+          (r: Row) => r.state === "PUBLISHED" && r.set_key === "JPY_TERM",
+        ) && <a href="/trades/new-irs?set_key=JPY_TERM">前決めIRSを登録</a>}
         <a className="primary" href="/trades/new">
           割引債を登録
         </a>

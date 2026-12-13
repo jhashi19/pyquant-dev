@@ -37,6 +37,8 @@ class RequirementUse(BaseModel):
     period: int | None = None
     component_key: str | None = None
     purpose: Literal["BUILD", "COUPON"]
+    index_value_date: date | None = None
+    index_maturity_date: date | None = None
     from_date: date
     to_date: date
     days: int
@@ -116,6 +118,8 @@ class PricedObservation(BaseModel):
     tenor: str
     observation_date: date
     next_business_date: date
+    index_value_date: date | None
+    index_maturity_date: date | None
     forecast_from_date: date | None
     forecast_to_date: date | None
     from_date: date
@@ -231,6 +235,26 @@ class ReferencePage(BaseModel):
     total: int
 
 
+class ContractObservation(StoredDetail):
+    index_id: str
+    tenor: Literal["ON", "3M"]
+    observation_date: date
+    next_business_date: date
+    index_value_date: date | None
+    index_maturity_date: date | None
+    applied_from: date
+    applied_to: date
+    due_at: str = Field(json_schema_extra={"format": "date-time"})
+
+
+class ContractPayment(StoredDetail):
+    event_key: str
+    payment_no: int
+    payment_date: date
+    amount: str | None
+    observations: list[ContractObservation] | None = None
+
+
 class TradeVersion(StoredDetail):
     product: Literal["DISCOUNT_BOND", "IRS"]
     trade_id: UUID
@@ -240,7 +264,7 @@ class TradeVersion(StoredDetail):
     ref_id: UUID | None
     committed_at: datetime | None
     draft_token: UUID
-    payments: list[dict]
+    payments: list[ContractPayment]
     history: list[Event]
     job_ids: list[UUID]
 

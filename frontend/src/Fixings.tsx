@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   api,
   dateTime,
+  indexPeriod,
   ErrorBox,
   Facts,
   Field,
@@ -76,6 +77,8 @@ export function Requirements({
             render: (r) =>
               r.uses.map((u: Row, i: number) => (
                 <div key={i}>
+                  {indexPeriod(u)}
+                  {u.index_value_date && "利息期間 "}
                   {u.from_date} 〜 {u.to_date}（{u.days}日）{" "}
                   {u.component_key ||
                     u.leg + " 第" + u.period + "期 " + u.trade_version_id}
@@ -237,7 +240,13 @@ export function FixingHome() {
     ) || [];
   const [rid, setRid] = useState(""),
     [file, setFile] = useState<File>();
-  const refId = rid || published[0]?.ref_id || "";
+  const refId =
+    rid ||
+    published.find(
+      (r) => r.rules.index_conventions[params.get("index_id") || ""],
+    )?.ref_id ||
+    published[0]?.ref_id ||
+    "";
   async function upload() {
     const body = new FormData();
     body.append("file", file!);
@@ -401,7 +410,13 @@ export function ManualFixing() {
       source: "SYNTHETIC",
       reason: "",
     });
-  const ref = rid || candidates[0]?.ref_id || "";
+  const ref =
+    rid ||
+    candidates.find(
+      (r) => r.rules.index_conventions[f.index_id]?.tenor === f.tenor,
+    )?.ref_id ||
+    candidates[0]?.ref_id ||
+    "";
   const labels = {
     index_id: "指数",
     tenor: "テナー",

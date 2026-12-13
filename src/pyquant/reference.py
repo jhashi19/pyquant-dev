@@ -132,6 +132,73 @@ class SettingInput(BaseModel):
     reason: str = Field(min_length=1)
 
 
+TERM_INDEX = {
+    **OVERNIGHT_INDEX,
+    "index_id": "SYN-TERM",
+    "tenor": "3M",
+    "day_count": "ACT/360",
+    "value_lag_business_days": 2,
+    "publication_lag_business_days": 0,
+    "publication_time": "11:00",
+}
+TERM_REF = {
+    **REF_RULES,
+    "indices": ["SYN-ON", "SYN-TERM"],
+    "scopes": [{"scope": "JPY_TERM_DISCOUNT"}, {"scope": "JPY_TERM_3M"}],
+    "index_conventions": {"SYN-ON": OVERNIGHT_INDEX, "SYN-TERM": TERM_INDEX},
+    "coupon_rules": {
+        "SYN-360-P0": {
+            **REF_RULES_2["coupon_rules"]["SYN-365-P1"],
+            "day_count": "ACT/360",
+            "payment_lag_business_days": 0,
+        }
+    },
+}
+TERM_OIS = {
+    "OIS-1230-0402": ["2024-12-31", "2025-04-02"],
+    "OIS-1231-0402": ["2025-01-01", "2025-04-02"],
+    "OIS-0303-0402": ["2025-03-04", "2025-04-02"],
+    "OIS-0328-0502": ["2025-03-31", "2025-05-02"],
+}
+TERM_FRA = {
+    "TERM-0102-0402": ["2025-01-02", "2025-04-02"],
+    "TERM-0402-0702": ["2025-04-02", "2025-07-02"],
+}
+TERM_DISCOUNT = {
+    **BUILD_RULES_2,
+    "scope": "JPY_TERM_DISCOUNT",
+    "units": dict.fromkeys(TERM_OIS, "%"),
+    "components": {
+        "JPY_DISCOUNT": {
+            "type": "SINGLE_PERIOD_OIS",
+            "index_id": "SYN-ON",
+            "quotes": TERM_OIS,
+        }
+    },
+}
+TERM_BUILD = {
+    **TERM_DISCOUNT,
+    "scope": "JPY_TERM_3M",
+    "units": dict.fromkeys(TERM_OIS | TERM_FRA, "%"),
+    "components": {
+        **TERM_DISCOUNT["components"],
+        "SYN_TERM_3M_FORECAST": {
+            "type": "PAR_FRA",
+            "index_id": "SYN-TERM",
+            "tenor": "3M",
+            "quotes": TERM_FRA,
+        },
+    },
+}
+TERM_PRICING = {**PRICING_RULES_2, "model": "TERM_IRS", "coupon_rule": "SYN-360-P0"}
+TERM_SETTINGS = {
+    "JPY_TERM_DISCOUNT": ("BUILD", TERM_DISCOUNT),
+    "JPY_TERM_3M": ("BUILD", TERM_BUILD),
+    "TERM_IRS": ("PRICING", TERM_PRICING),
+    "JPY_TERM_EXEC": ("EXECUTION", EXEC_RULES_2),
+}
+
+
 def get_ref(c, ref_id):
     r = one(c, "SELECT * FROM reference_set WHERE ref_id=%s", (ref_id,))
     return {**r["rules"], **r}
@@ -150,17 +217,21 @@ def api_version():
 
 
 @router.get("/reference-sets", operation_id="listRefSets", response_model=ReferencePage)
-def refs(ref_as_of: AwareDatetime | None = None):
+def refs(ref_as_of: AwareDatetime | None = None, set_key: str | None = None):
     with session() as c:
         if ref_as_of:
             items = rows(
                 c,
-                """SELECT * FROM reference_set WHERE state='PUBLISHED' AND set_key='STANDARD' AND published_at<=%s AND
+                """SELECT * FROM reference_set WHERE state='PUBLISHED' AND set_key=%s AND published_at<=%s AND
                 valid_from<=%s AND (valid_to IS NULL OR valid_to>%s) ORDER BY published_at DESC,version_no DESC""",
-                (ref_as_of,) * 3,
+                (set_key or "STANDARD", ref_as_of, ref_as_of, ref_as_of),
             )
         else:
-            items = rows(c, "SELECT * FROM reference_set ORDER BY version_no DESC")
+            items = rows(
+                c,
+                "SELECT * FROM reference_set WHERE set_key=coalesce(%s,set_key) ORDER BY version_no DESC,set_key",
+                (set_key,),
+            )
         return page(items)
 
 
@@ -204,14 +275,25 @@ def create_ref(request: Request, body: RefInput):
     return write(request, body, 201, create)
 
 
-def validate_overnight_conventions(r):
+def validate_irs_conventions(r, term):
+    template = TERM_REF if term else REF_RULES_2
     if (
-        r.keys() != REF_RULES_2.keys()
-        or r["calendar"].keys() != REF_RULES_2["calendar"].keys()
-        or r["index_conventions"].keys() != REF_RULES_2["index_conventions"].keys()
-        or r["coupon_rules"].keys() != REF_RULES_2["coupon_rules"].keys()
+        r.keys() != template.keys()
+        or r["calendar"].keys() != template["calendar"].keys()
+        or r["index_conventions"].keys() != template["index_conventions"].keys()
+        or r["coupon_rules"].keys() != template["coupon_rules"].keys()
     ):
-        raise ValueError("unsupported overnight reference fields")
+        raise ValueError("unsupported IRS reference fields")
+    if term:
+        reset = r["index_conventions"]["SYN-TERM"]
+        if (
+            reset != TERM_INDEX
+            or type(reset["value_lag_business_days"]) is not int
+            or type(reset["publication_lag_business_days"]) is not int
+            or "SYN-TERM" not in r["indices"]
+            or r["scopes"] != TERM_REF["scopes"]
+        ):
+            raise ValueError("invalid term conventions")
     index = r["index_conventions"]["SYN-ON"]
     if (
         index.keys() != OVERNIGHT_INDEX.keys()
@@ -231,11 +313,12 @@ def validate_overnight_conventions(r):
     ):
         if index[key] != OVERNIGHT_INDEX[key]:
             raise ValueError("unsupported index")
-    rule = r["coupon_rules"]["SYN-365-P1"]
+    rule_key = "SYN-360-P0" if term else "SYN-365-P1"
+    rule = r["coupon_rules"][rule_key]
     if (
         index["observation_calendar"] != r["calendar"]["key"]
         or index["publication_calendar"] != r["calendar"]["key"]
-        or rule != REF_RULES_2["coupon_rules"]["SYN-365-P1"]
+        or rule != template["coupon_rules"][rule_key]
         or any(
             type(rule[key]) is not int
             for key in (
@@ -248,9 +331,9 @@ def validate_overnight_conventions(r):
         or rule["calendar"] != r["calendar"]["key"]
         or "SYN-ON" not in r["indices"]
         or "JPY" not in r["currencies"]
-        or {"scope": "JPY_IRS_SYN"} not in r["scopes"]
+        or (not term and {"scope": "JPY_IRS_SYN"} not in r["scopes"])
     ):
-        raise ValueError("invalid overnight reference data")
+        raise ValueError("invalid IRS reference data")
 
 
 def transition_ref(c, id, initial, target):
@@ -275,8 +358,14 @@ def transition_ref(c, id, initial, target):
         ) <= date.fromisoformat(r["calendar"]["end"])
         if not valid or not isinstance(r["calendar"]["holidays"], list):
             raise ValueError("invalid reference data")
-        if "index_conventions" in r or "coupon_rules" in r or "SYN-ON" in r["indices"]:
-            validate_overnight_conventions(r)
+        term = ref["set_key"] == "JPY_TERM"
+        if (
+            term
+            or "index_conventions" in r
+            or "coupon_rules" in r
+            or "SYN-ON" in r["indices"]
+        ):
+            validate_irs_conventions(r, term)
     except (AttributeError, KeyError, TypeError, ValueError):
         raise Problem("INVALID_REFERENCE", "参照データの構成または日付が不正です")
     audit(c, id, target)
@@ -341,15 +430,24 @@ def create_setting(request: Request, body: SettingInput):
     )
 
 
-def valid_overnight_setting(kind, rules, ref):
+def valid_irs_setting(kind, rules, ref):
+    term = ref["set_key"] == "JPY_TERM"
+    if term and kind == "BUILD":
+        expected = (
+            TERM_DISCOUNT if rules.get("scope") == "JPY_TERM_DISCOUNT" else TERM_BUILD
+        )
+    elif term and kind == "PRICING":
+        expected = TERM_PRICING
+    else:
+        expected = SETTINGS_2[kind]
     if (
         "SYN-ON" not in ref.get("index_conventions", {})
-        or rules.keys() != SETTINGS_2[kind].keys()
+        or rules.keys() != expected.keys()
         or type(rules["format_version"]) is not int
     ):
         return False
     if kind == "PRICING":
-        return rules == PRICING_RULES_2 and rules["ex_cf"] is True
+        return rules == expected and rules["ex_cf"] is True
     if kind == "EXECUTION":
         return rules == EXEC_RULES_2
     # Instrument roles and quote units define the supported format. Dates and
@@ -362,12 +460,12 @@ def valid_overnight_setting(kind, rules, ref):
             or tolerance < 0
         ):
             return False
-        for key in BUILD_RULES_2.keys() - {"qa_tolerance_bp", "components"}:
-            if rules[key] != BUILD_RULES_2[key]:
+        for key in expected.keys() - {"qa_tolerance_bp", "components"}:
+            if rules[key] != expected[key]:
                 return False
-        if rules["components"].keys() != BUILD_RULES_2["components"].keys():
+        if rules["components"].keys() != expected["components"].keys():
             return False
-        for key, template in BUILD_RULES_2["components"].items():
+        for key, template in expected["components"].items():
             component = rules["components"][key]
             if component.keys() != template.keys():
                 return False
@@ -407,11 +505,11 @@ def publish_setting(request: Request, setting_id: UUID):
         rules = current["rules"]
         if ref["state"] != "PUBLISHED":
             raise Problem("INVALID_SETTING", "設定または参照版が不足しています")
-        if "format_version" in rules:
-            if not valid_overnight_setting(current["kind"], rules, ref):
+        if "format_version" in rules or ref["set_key"] == "JPY_TERM":
+            if not valid_irs_setting(current["kind"], rules, ref):
                 raise Problem(
                     "INVALID_SETTING",
-                    "後決めIRSの設定形式と対応する参照版を確認してください",
+                    "IRSの設定形式と対応する参照版を確認してください",
                 )
         elif not template.keys() <= rules.keys():
             raise Problem("INVALID_SETTING", "設定または参照版が不足しています")

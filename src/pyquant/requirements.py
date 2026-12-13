@@ -101,6 +101,14 @@ def requirements(c, uses, cutoff, frozen=None, hints=True, *, before=None):
             locations.append(
                 {
                     **use,
+                    **(
+                        {
+                            "index_value_date": obs.index_value_date,
+                            "index_maturity_date": obs.index_maturity_date,
+                        }
+                        if obs.tenor == "3M"
+                        else {}
+                    ),
                     "from_date": obs.applied_from,
                     "to_date": obs.applied_to,
                     "days": (obs.applied_to - obs.applied_from).days,

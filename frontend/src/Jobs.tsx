@@ -8,6 +8,7 @@ import {
   codeLabel,
   reasonText,
   dateTime,
+  indexPeriod,
   ErrorBox,
   Facts,
   Field,
@@ -59,7 +60,16 @@ export function PvForm() {
     [mid, setMid] = useState(
       saved.market?.market_id || q.get("market_id") || "",
     ),
-    [rid, setRid] = useState(saved.ref_id || "");
+    [rid, setRid] = useState(saved.ref_id || q.get("ref_id") || ""),
+    [chosenSet, setChosenSet] = useState(q.get("set_key") || "");
+  const allRefs = useLoad<Reply<"listRefSets">>("/reference-sets");
+  const published =
+    allRefs.data?.items.filter((r) => r.state === "PUBLISHED") ?? [];
+  const sets = [...new Set(published.map((r) => r.set_key))];
+  const setKey =
+    chosenSet ||
+    published.find((r) => r.ref_id === rid)?.set_key ||
+    (sets.includes("STANDARD") ? "STANDARD" : sets[0] || "STANDARD");
   const [p, setP] = useState(saved.pricing_setting_id || ""),
     [ex, setEx] = useState(saved.execution_setting_id || ""),
     [report, setReport] = useState(saved.report_ccy || ""),
@@ -78,22 +88,42 @@ export function PvForm() {
       );
     });
   const refs = useLoad<Reply<"listRefSets">>(
-    "/reference-sets?ref_as_of=" + encodeURIComponent(times.ref_as_of),
+    "/reference-sets?" +
+      new URLSearchParams({ ref_as_of: times.ref_as_of, set_key: setKey }),
   );
-  const refId = rid || refs.data?.items[0]?.ref_id;
-  const eligible = refs.data?.items.some((r) => r.ref_id === refId);
+  const options = refs.data?.items ?? [];
+  const selectedRef = options.find((r) => r.ref_id === rid);
+  const refId = selectedRef?.ref_id || options[0]?.ref_id;
+  const eligible = !!refId;
+  const explicitRef =
+    selectedRef?.ref_id || (setKey === "STANDARD" ? null : refId);
+  const usable =
+    markets.data?.items.filter((m: Row) => m.ref_id === refId) ?? [];
+  const marketId = usable.some((m: Row) => m.market_id === mid) ? mid : "";
   const ref = useLoad<Reply<"getRefSet">>(
     eligible ? "/reference-sets/" + refId : null,
   );
   const scopes = ref.data?.scopes.map((r) => r.scope) ?? [];
   const currentScope = scopes.includes(scope) ? scope : (scopes[0] ?? "");
   const task = useTask();
-  const prices =
-      settings.data?.items.filter((r: Row) => r.kind === "PRICING") || [],
-    execs =
-      settings.data?.items.filter((r: Row) => r.kind === "EXECUTION") || [];
-  const pricing = p || prices[0]?.setting_id || "",
-    execution = ex || execs[0]?.setting_id || "";
+  const available =
+    settings.data?.items.filter((s: Row) => s.ref_id === refId) ?? [];
+  const prices = available.filter((s: Row) => s.kind === "PRICING"),
+    execs = available.filter((s: Row) => s.kind === "EXECUTION");
+  const pricing =
+      prices.find((s: Row) => s.setting_id === p)?.setting_id ||
+      prices[0]?.setting_id ||
+      "",
+    execution =
+      execs.find((s: Row) => s.setting_id === ex)?.setting_id ||
+      execs[0]?.setting_id ||
+      "";
+  const canSubmit =
+    eligible &&
+    selected.length > 0 &&
+    !!pricing &&
+    !!execution &&
+    (mode === "LATEST" ? !!currentScope : !!marketId);
   const cutoffs: Record<string, [string, string]> = {
     trade_as_of: [
       "取引条件の基準日時",
@@ -128,8 +158,8 @@ export function PvForm() {
       market:
         mode === "LATEST"
           ? { mode: "LATEST", scope: currentScope }
-          : { mode: "EXPLICIT", market_id: mid },
-      ref_id: rid || null,
+          : { mode: "EXPLICIT", market_id: marketId },
+      ref_id: explicitRef,
       pricing_setting_id: pricing,
       execution_setting_id: execution,
       report_ccy: report || null,
@@ -188,6 +218,22 @@ export function PvForm() {
         <h2>評価条件</h2>
         <div className="fields">
           <Field label="評価日" type="date" value={date} onChange={setDate} />
+          <Field
+            label="参照セット"
+            choices={sets}
+            value={setKey}
+            empty=""
+            onChange={(v) => {
+              if (!v) return;
+              setChosenSet(v);
+              setRid("");
+              setScope("");
+              setMid("");
+              setP("");
+              setEx("");
+              setShown(null);
+            }}
+          />
           <label className="field">
             マーケットデータの選び方
             <select value={mode} onChange={(e) => setMode(e.target.value)}>
@@ -205,7 +251,7 @@ export function PvForm() {
           ) : (
             <Select
               label="マーケットデータ版"
-              items={markets.data?.items || []}
+              items={usable}
               id="market_id"
               display={(r) =>
                 r.market_date +
@@ -216,23 +262,23 @@ export function PvForm() {
                 " · " +
                 r.market_id
               }
-              value={mid}
+              value={marketId}
               onChange={setMid}
             />
           )}
           <Select
             label="参照データ版"
-            items={
-              refs.data?.items.filter((r: Row) => r.state === "PUBLISHED") || []
-            }
+            items={options}
             id="ref_id"
             display={(r) => r.set_key + " v" + r.version_no}
-            value={rid}
+            value={explicitRef || ""}
             onChange={(v) => {
               setRid(v);
               setScope("");
+              setMid("");
+              setShown(null);
             }}
-            empty="基準時点に合わせて自動選択"
+            empty={setKey === "STANDARD" ? "基準時点に合わせて自動選択" : ""}
           />
           <Select
             label="価格計算設定"
@@ -268,8 +314,8 @@ export function PvForm() {
               onChange={(value) => {
                 setTimes({ ...times, [k]: value });
                 if (k === "ref_as_of") {
-                  setRid("");
-                  setScope("");
+                  setChosenSet(setKey);
+                  setShown(null);
                 }
               }}
             />
@@ -297,21 +343,14 @@ export function PvForm() {
         )}
         <div className="actions">
           <button
-            disabled={task.busy || !selected.length || !pricing || !execution}
+            disabled={task.busy || !canSubmit}
             onClick={() => task.run(() => inspect())}
           >
             必要な確定レートを照会
           </button>
           <button
             className="primary"
-            disabled={
-              !selected.length ||
-              !eligible ||
-              (mode === "LATEST" ? !currentScope : !mid) ||
-              !pricing ||
-              !execution ||
-              task.busy
-            }
+            disabled={task.busy || !canSubmit}
             onClick={() => task.run(confirm)}
           >
             条件を確認
@@ -852,6 +891,20 @@ export function Results({ id }: { id: string }) {
                       items={c.observations || []}
                       columns={[
                         { key: "observation_date", label: "対象日" },
+                        ...(c.observations?.some((o) => o.tenor === "3M")
+                          ? [
+                              {
+                                key: "index_value_date",
+                                label: "指数・テナーと期間",
+                                render: (o: Row) => (
+                                  <>
+                                    {o.index_id} ／ {o.tenor}
+                                    {indexPeriod(o)}
+                                  </>
+                                ),
+                              },
+                            ]
+                          : []),
                         { key: "from_date", label: "適用開始" },
                         { key: "to_date", label: "適用終了" },
                         { key: "days", label: "暦日数" },

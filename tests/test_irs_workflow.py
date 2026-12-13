@@ -168,6 +168,9 @@ def test_irs_replay_and_restore(flow, setup, pgserver, tmp_path, monkeypatch):
         return c, j, f.get("/jobs/" + j["job_id"] + "/pv")
 
     p = preview()
+    for item in p["items"]:
+        for use in item["uses"]:
+            assert "index_value_date" not in use and "index_maturity_date" not in use
     assert (p["required_keys"], p["missing_keys"], p["affected_trades"]) == (2, 1, 2)
     err = f.post("/contexts/pv", inputs, 422)
     assert err["issues"][0]["fixing_requirement"] == p["items"][0]
@@ -190,6 +193,8 @@ def test_irs_replay_and_restore(flow, setup, pgserver, tmp_path, monkeypatch):
     ] == pytest.approx(500.06)
     assert [cf["period"] for cf in (fixed, floating)] == [1, 1]
     actual, forecast = floating["observations"]
+    for obs in (actual, forecast):
+        assert obs["index_value_date"] is obs["index_maturity_date"] is None
     assert (
         actual["forecast_from_date"]
         is actual["forecast_to_date"]
@@ -583,14 +588,20 @@ def test_irs_patch_and_observation_options(flow, setup):
         nonlocal d
         d = flow.post(path, patch(terms, d["draft_token"]), method="PATCH")
 
-    for option in ("observation_shift", "lookback", "lockout"):
-        update({"float_leg": {option: 2}})
+    for option, bad, valid in [
+        ("stub_rate_rule", "REGULAR_TENOR", None),
+        ("observation_shift", 1, 0),
+        ("lookback", 1, 0),
+        ("lockout", 1, 0),
+    ]:
+        update({"float_leg": {option: bad}})
         for route in ("preview", "commit"):
             invalid_field(
                 flow.post(path + "/" + route, {"draft_token": d["draft_token"]}, 422),
                 "terms.float_leg." + option,
             )
-        update({"float_leg": {option: 0}})
+            assert flow.get(path)["draft_token"] == d["draft_token"]
+        update({"float_leg": {option: valid}})
     assert len(flow.post(path + "/preview")["payments"]) == 2
     update({"float_leg": {"schedule": {"rule_key": None}}})
     invalid_field(
