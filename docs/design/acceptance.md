@@ -811,6 +811,9 @@ RISK_JPY_BONDの04-15市場に上記3行を採用し、観測・構築Fixing締�
 | 試験 | 期待結果 |
 |---|---|
 | 定義と確認 | 操作順の欠番、重複ID、感応度の幅0・表示単位違い、FXの逆向き同一辺の固定、公式清算値の操作を公開不可にする。別種・未公開・別BUILDの版、空配列・重複・版外の選択、基準で未採用の対象銘柄は確認422。条件・ジョブとも増分0。定義の利用終了前の確認だけは後からも起動できる |
+| 新規確認の評価版 | confirmScenarioとconfirmSensitivityで生存するEVALが0台ならNO_EVAL_WORKER、2版のうちRISK対応が1版でもAMBIGUOUS_EVAL_LOGIC、非対応1版ならEVAL_LOGIC_UNAVAILABLE。いずれも422で条件・ジョブ増分0。対応1版の2台なら確認200 |
+| 失敗原因の幅 | R-Cの2Y下方はshift="-6000"、shift_unit="BP"。同じ2Yをシナリオの先頭操作で絶対−0.6とした場合もINVALID_OISだが、原因はseq=1、shift="-0.6"、shift_unit="RATE_DECIMAL"。R-Dのσを絶対−0.03とする場合はshift="-0.03"、shift_unit="rate/sqrt_year" |
+| 結果の順序と確定元 | R-DのUSD/JPYはUSD→JPY。未登録のEURで解約精算する派生例はUSD→JPY→EUR、JPY精算なら2行のまま。全単位失敗でもこの順を保つ。R-Cの1/2はattempt_idがpublished_attempt_id、0/1はfailed_attempt_id。受付拒否・試行開始後の取消・基盤失敗ではattempt_idを明示的にnullとする |
 | 計算順とゼロ | 同じ0%のOISに絶対+1 bp→相対+10%なら0.00011、逆順なら0.0001で各1回校正する。相対だけなら原値0のまま、FORWARD_AMOUNTは正常な0、FORWARD_PER_UNITとCENTRAL_PER_UNITはINVALID_DENOMINATOR。2 bpの片側単位当たりは+2 bpの金額差÷2。固定FX操作後の再校正で評価用スポット差を校正に混ぜない |
 | 不足と訂正 | 04-21のIRSだけを指定し評価用締切を10:05に戻す。確認200でF1不足警告、起動202、MISSING_FIXING、対象2・成功0、UNIT_ERRORS。構築用FB1からの補填なし。締切を進めた新規確認だけ成功。換算経路だけを欠く場合は原通貨成功・報告額null、換算失敗数が増える |
 | 再送と競合 | 同じ確認操作IDで並行実行し、同じ本文に同一条件、異なる本文に409。起動キーの同一再送は202→200で同じジョブ。市場停止、別キーによる二重使用、能力のない旧版での取得を阻止する。確認中の訂正・利用終了との先後で旧版と新版を混ぜない |

@@ -1123,10 +1123,12 @@ R-Cの結果では `coverage={success:1,target:2,failed:1,unit:"TRADE_SENSITIVIT
 |---|---|
 | 確認の検証 | [日次PLの入力](#取引改訂と日次plの入出力)のscope・common・baseだけを使い、取引は基準側で抽出する。definition_idは計測種別に対応する公開設定ID、基準市場のBUILD版に一致させる。定義版のref_idはBUILDの登録参照版。評価用参照版との互換性は通常PVと同じ。item_idsは省略で全項目、指定時は空・重複・版外を禁止し定義順に解決する。違反は422 INVALID_SETTING（definition_id又はitem_ids）。対象0件はNO_ELIGIBLE_TRADE。対象因子に必要な構成・入力が基準市場で未採用なら422 MISSING_QUOTEとitem_id、quote_key。固定FXに必要なハブ入力欠落も同じ扱い。いずれも条件を作らない |
 | 確認200・getContext | kind=SCENARIO／SENSITIVITY、context_id、requested、resolved_at、共通版・基準の解決結果、definition_id、items[]、warnings[]、submitted_job_id。各項目は公開規則と解決した対象、採用入力の版・原行、directions[]と変更予定構成を含む。BASEは共通で表示する。countsはtrades、items、target、unit、markets（BASEを含む予定数）。基準PVの不足は取引と影響項目を警告に固定する。基準市場・各構成の生成試行・構築用集合・生成版・評価版を表示し、取引別の評価用集合と区別する |
-| 受付と再実行 | 確認はX-Operation-Id、起動とreplayJobはIdempotency-Key。新規確認にはRISK対応の生存評価版が1種類必要（不適格は422 EVAL_LOGIC_UNAVAILABLE）。使用済み・別目的・市場停止・版変更と再送はPLと同じ。利用終了前に確認した定義は起動可。再実行は元の条件、指定項目、警告、元版ワーカーで方向別市場を再作成する。基準のロック市場・定義・実績は再選択しない |
+| 受付と再実行 | 確認はX-Operation-Id、起動とreplayJobはIdempotency-Key。新規確認では解決時刻に生存するEVALワーカーのlogic_idを重複なく数える。0版はNO_EVAL_WORKER、複数版はRISK対応の有無にかかわらずAMBIGUOUS_EVAL_LOGIC、1版でRISK非対応ならEVAL_LOGIC_UNAVAILABLE。いずれも422で条件を作らない。RISK対応の1版なら複数台でもよい。使用済み・別目的・市場停止・版変更と再送はPLと同じ。利用終了前に確認した定義は起動可。再実行は元の条件、指定項目、警告、元版ワーカーで方向別市場を再作成する。基準のロック市場・定義・実績は再選択しない |
 | 進捗 | getJobではmarket_progressのplanned、ready、failedと、処理済み出力単位数を分ける。市場共有数や方向数をcoverageに含めない。listRunsはEVALUATIONで市場・評価日・対象の検索はBASEを使う。計測種別違いの結果URLは422 JOB_KIND_MISMATCH |
 
-**結果の照会。** [集計と失敗の規約](#結果の集計と失敗診断)に従う。全成功・部分成功ならkind=OFFICIAL、全単位失敗ならUNIT_ERRORS、取消・拒否・基盤失敗ならNO_RESULT。結果区分kindのほか、definition_idと計測種別、確定元attempt_id、対象の定義順・取引ID・通貨順でitemsを返す。単位ID、取引・条件版、item_id、result_ccy、unit、status、base_value、valuations[]、denominator、value、diagnosticを持つ。金額差のdenominatorはnull、シナリオのbucketはnull。成功時の方向はSCENARIO、UP、又はUP・DOWN。各方向と基準の根拠には試行内のrisk_market_idと評価額、参照した構成IDを付ける。FXの未決済分は各側のS・F・S₀と価格検証差、先物の最終清算前は調整後理論価格・枚数・乗数・価格差による金額を表示する。決済済みFXの照会不要なレート、FINAL後の理論価格はnull。単位失敗時は分母もnull、途中値を出さない。
+**結果の照会。** [集計と失敗の規約](#結果の集計と失敗診断)に従う。結果にはkind、definition_id、計測種別と確定元の `attempt_id` を必ず含める。全成功・部分成功（OFFICIAL）はpublished_attempt_id、全単位失敗（UNIT_ERRORS）はfailed_attempt_id、取消・拒否・基盤失敗（NO_RESULT）は試行履歴の有無にかかわらずnullを返す。
+
+`items[]` はOFFICIAL・UNIT_ERRORSとも項目の定義順、trade_id昇順、同一単位内は `risk_unit_currency.seq` 昇順とする。通常PVと同じく単一通貨はcf_ccy、FXはBASE→QUOTEの順で、解約精算通貨が未登録なら末尾に追加する。各行は単位ID、取引・条件版、item_id、result_ccy、unit、status、base_value、valuations[]、denominator、value、diagnosticを持つ。金額差のdenominatorはnull、シナリオのbucketはnull。成功時の方向はSCENARIO、UP、又はUP・DOWN。各方向と基準の根拠には試行内のrisk_market_idと評価額、参照した構成IDを付ける。FXの未決済分は各側のS・F・S₀と価格検証差、先物の最終清算前は調整後理論価格・枚数・乗数・価格差による金額を表示する。決済済みFXの照会不要なレート、FINAL後の理論価格はnull。単位失敗時は分母もnull、途中値を出さない。
 
 単位別の結果・基準額・評価額・計算に使った分母は丸め前のJSON数値。definition_idとitem_idから定義の十進文字列・表示幅・分母単位を参照できる。R-Cで成功する1Yの明細抜粋は次の通り。方向の順は基準、SCENARIO又はUP、DOWN。複数原因はこの順、同じ方向なら操作順、原因コード、対象キーの順に並べ、先頭の失敗を代表にする。
 
@@ -1141,5 +1143,7 @@ R-Cの結果では `coverage={success:1,target:2,failed:1,unit:"TRADE_SENSITIVIT
 ```
 
 報告明細はunit_idとitem_id、基準・方向ごとの換算合計と寄与（原通貨、額、ZERO／IDENTITY／MARKET_SPOT、相場、向き、受渡日、使用市場）、分母、unit、valueを含む。換算不能はvalue=nullと方向・不足ペアを返す。シナリオの集計キーscenario_item_idはitem_idと同じ。報告通貨を選ばなければ報告行と両件数は空・0のまま。
+
+**市場準備の失敗。** SHOCK_BUILD_FAILEDの `diagnostic.causes[]` では、感応度のshiftはdisplay_widthに方向の符号（UPは正、DOWNは負）を付けた十進文字列、shift_unitはdisplay_unitとする。シナリオでは原因となった操作のseqを示し、その操作の符号付きshiftとinput_unitをそのままshiftとshift_unitに返す。例えばR-Dの正のσに相対変化−110%を適用して負になった場合の診断は `{"direction":"SCENARIO","seq":1,"shift":"-1.1","shift_unit":"RATIO","reason":"INVALID_MODEL_PARAMETER"}` となる（抜粋）。
 
 getScenarioResults・getSensitivityResultsのmarkets[]は確定試行の市場を1件ずつ、BASE、項目、方向順に返す。基準市場IDと試行内IDを区別し、操作順、変更前後の正規化値・単位・採用版、構成ごとの流用元／再計算ID、検証結果、失敗理由を示す。失敗単位からも原因を追える。公開する評価額は成功単位だけで、失敗方向の途中ノードや片側だけ成功した評価額はgetAttemptDiagnosticsで照会する。NO_RESULTのmarketsは空。
